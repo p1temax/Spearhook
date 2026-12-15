@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -137,6 +138,45 @@ func TestQrRelayUploadAcceptsImageOnlyAndServesPublicURL(t *testing.T) {
 	}
 	if qrRelayHealth(row) != "online" {
 		t.Fatalf("health=%s want online", qrRelayHealth(row))
+	}
+
+	// Uploads always mean a decodable, live QR.
+	if err := db.First(&row, created.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.QrState != "live" {
+		t.Fatalf("qr_state after upload=%q want live", row.QrState)
+	}
+
+	// Heartbeats carry the state observed by the capture script.
+	postState := func(value string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/qr-relay/heartbeat/", strings.NewReader("state="+value))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-QR-Relay-Token", created.UploadToken)
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("heartbeat state=%s status=%d body=%s", value, rec.Code, rec.Body.String())
+		}
+	}
+	postState("expired")
+	if err := db.First(&row, created.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.QrState != "expired" {
+		t.Fatalf("qr_state after expired heartbeat=%q", row.QrState)
+	}
+	if dto := toQrRelayDTO(row, ""); dto.QrState != "expired" {
+		t.Fatalf("dto qr_state=%q", dto.QrState)
+	}
+
+	// Unknown values must not clobber the last known state.
+	postState("garbage")
+	if err := db.First(&row, created.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.QrState != "expired" {
+		t.Fatalf("qr_state after invalid heartbeat=%q want expired", row.QrState)
 	}
 
 	// History frame was recorded

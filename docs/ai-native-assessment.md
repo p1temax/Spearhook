@@ -29,7 +29,7 @@
   (Next embed)      └──────────────┬──────────────────────┘
                                    │ JWT (+ optional Basic)
                                    ▼
-  Control plane (spearhook)  Gin + SQLite + go:embed UI
+  Control plane (spearhook)  Gin + PostgreSQL + go:embed UI
                                    │
          ┌─────────────────────────┼─────────────────────────┐
          ▼                         ▼                         ▼

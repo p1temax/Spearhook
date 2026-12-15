@@ -1,6 +1,13 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { Box, Check, CheckCircle2, Copy, Plus, RefreshCw, Terminal, XCircle } from "lucide-react";
@@ -10,7 +17,9 @@ import { useI18n } from "@/i18n";
 import {
   buildAccessUrl,
   DEFAULT_PUBLIC_PORT,
+  getProjectPrimaryAction,
   getProjectRuntimeStatus,
+  isProjectAgentHosted as isAgentHosted,
   MAX_PUBLIC_PORT,
   MIN_PUBLIC_PORT,
   validatePublicPort,
@@ -108,14 +117,6 @@ function isLocalProject(record: ProjectRow) {
   );
 }
 
-/** True when the project is (or will be) hosted on remote Agents. */
-function isAgentHosted(record: ProjectRow) {
-  if ((record.deployments || []).length > 0) return true;
-  return (record.agent_ids || []).some(
-    (id) => String(id) !== PLATFORM && Number(id) > 0,
-  );
-}
-
 function extractError(err: unknown, fallback: string) {
   const ax = err as {
     response?: {
@@ -192,8 +193,11 @@ export default function ProjectListPage() {
 
   const [startingId, setStartingId] = useState<number | null>(null);
   const [stoppingId, setStoppingId] = useState<number | null>(null);
+  const [buildingId, setBuildingId] = useState<number | null>(null);
+  const buildPollRef = useRef<number | null>(null);
 
-  const anyTask = startingId !== null || stoppingId !== null;
+  const anyTask =
+    startingId !== null || stoppingId !== null || buildingId !== null;
 
   const showToast = useCallback((type: "ok" | "err" | "info", text: string) => {
     setToast({ type, text });
@@ -211,6 +215,43 @@ export default function ProjectListPage() {
       setLoading(false);
     }
   }, [showToast, t]);
+
+  const clearBuildPoll = useCallback(() => {
+    if (buildPollRef.current !== null) {
+      window.clearInterval(buildPollRef.current);
+      buildPollRef.current = null;
+    }
+  }, []);
+
+  const pollBuild = useCallback(
+    (projectID: number, projectName: string) => {
+      clearBuildPoll();
+      buildPollRef.current = window.setInterval(async () => {
+        try {
+          const { data } = await api.getBuildStatus(projectID);
+          const status = String(data?.status || "").toLowerCase();
+          if (status !== "success" && status !== "failed") return;
+          clearBuildPoll();
+          setBuildingId(null);
+          await fetchProjects();
+          if (status === "success") {
+            showToast(
+              "ok",
+              t("project.buildCompleted", {
+                name: projectName,
+                action: t("project.buildDockerLabel"),
+              }),
+            );
+          } else {
+            showToast("err", t("project.buildFailed", { name: projectName }));
+          }
+        } catch {
+          /* keep polling while the build endpoint is transiently unavailable */
+        }
+      }, 1000);
+    },
+    [clearBuildPoll, fetchProjects, showToast, t],
+  );
 
   const fetchRobots = useCallback(async () => {
     try {
@@ -280,6 +321,19 @@ export default function ProjectListPage() {
     fetchPageBuilderPages();
     void fetchRuntimeEnv(false);
   }, [fetchProjects, fetchRobots, fetchAgents, fetchQrRelays, fetchPageBuilderPages, fetchRuntimeEnv]);
+
+  useEffect(() => () => clearBuildPoll(), [clearBuildPoll]);
+
+  // Resume polling after a page refresh if a build is already running.
+  useEffect(() => {
+    if (buildingId !== null) return;
+    const building = projects.find(
+      (project) => String(project.build_status || "").toLowerCase() === "building",
+    );
+    if (!building) return;
+    setBuildingId(building.id);
+    pollBuild(building.id, building.name);
+  }, [projects, buildingId, pollBuild]);
 
   const accessUrl = (record: ProjectRow) =>
     buildAccessUrl(record, typeof window !== "undefined" ? window.location.hostname : "localhost");
@@ -405,7 +459,10 @@ export default function ProjectListPage() {
   const handleToggleStatus = async (record: ProjectRow) => {
     const mode = projectRunMode(record);
     const runtimeStatus = getProjectRuntimeStatus(record);
-    const isStopping = runtimeStatus === "running";
+    const isStopping =
+      runtimeStatus === "running" ||
+      runtimeStatus === "starting" ||
+      runtimeStatus === "stopping";
 
     if (isStopping) {
       setStoppingId(record.id);
@@ -487,6 +544,40 @@ export default function ProjectListPage() {
     }
   };
 
+  const handleBuild = async (record: ProjectRow) => {
+    setBuildingId(record.id);
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === record.id
+          ? { ...project, build_status: "building" }
+          : project,
+      ),
+    );
+
+    try {
+      await api.buildProject(record.id);
+    } catch (error) {
+      const ax = error as { response?: { status?: number } };
+      if (ax.response?.status !== 409) {
+        setBuildingId(null);
+        showToast("err", extractError(error, t("project.buildFailedSimple")));
+        await fetchProjects();
+        return;
+      }
+    }
+
+    pollBuild(record.id, record.name);
+  };
+
+  const handlePrimaryAction = (record: ProjectRow) => {
+    const action = getProjectPrimaryAction(record);
+    if (action === "build" || action === "rebuild") {
+      void handleBuild(record);
+      return;
+    }
+    void handleToggleStatus(record);
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -515,22 +606,28 @@ export default function ProjectListPage() {
   };
 
   const runActionText = (record: ProjectRow) => {
-    if (isAgentHosted(record)) return t("project.manageRuntime");
-    if (getProjectRuntimeStatus(record) === "running") return t("project.stop");
-    return projectRunMode(record) === "local"
-      ? t("project.startLocal")
-      : t("project.startContainer");
+    switch (getProjectPrimaryAction(record)) {
+      case "manage":
+        return t("project.manageRuntime");
+      case "stop":
+        return t("project.stop");
+      case "building":
+        return t("project.building");
+      case "build":
+        return t("project.buildImage");
+      case "rebuild":
+        return t("project.retryBuild");
+      case "start-local":
+        return t("project.startLocal");
+      case "start-container":
+      default:
+        return t("project.startContainer");
+    }
   };
 
   const runDisabled = (record: ProjectRow) => {
     if (isAgentHosted(record)) return false;
-    const runtimeStatus = getProjectRuntimeStatus(record);
-    return (
-      record.build_status === "building" ||
-      (runtimeStatus !== "running" &&
-        projectRunMode(record) === "docker" &&
-        !record.docker_image)
-    );
+    return getProjectPrimaryAction(record) === "building";
   };
 
   const statusBadge = (record: ProjectRow) => {
@@ -782,7 +879,9 @@ export default function ProjectListPage() {
                     <td className="px-4 py-3">{runModeBadge(record)}</td>
                     <td className="px-4 py-3">{statusBadge(record)}</td>
                     <td className="px-4 py-3">
-                      {startingId === record.id ? (
+                      {buildingId === record.id ? (
+                        <span className="text-slate-500">{t("project.building")}</span>
+                      ) : startingId === record.id ? (
                         <span className="text-slate-500">{t("project.starting")}</span>
                       ) : stoppingId === record.id ? (
                         <span className="text-slate-500">{t("project.stopping")}</span>
@@ -807,7 +906,7 @@ export default function ProjectListPage() {
                               size="sm"
                               className="h-auto px-1"
                               disabled={runDisabled(record) || anyTask}
-                              onClick={() => handleToggleStatus(record)}
+                              onClick={() => handlePrimaryAction(record)}
                             >
                               {runActionText(record)}
                             </Button>

@@ -39,6 +39,7 @@ type Robot struct {
 	Webhook     string      `json:"webhook" gorm:"not null"`
 	Secret      string      `json:"secret" gorm:"size:500"` // Encrypted in database
 	RobotType   RobotType   `json:"robot_type" gorm:"size:20;default:'feishu'"`
+	Locale      string      `json:"locale" gorm:"size:16;default:'zh-CN'"`
 	Status      RobotStatus `json:"status" gorm:"size:20;default:'offline'"`
 	Description string      `json:"description" gorm:"type:text"`
 	CreatedBy   uint        `json:"created_by" gorm:"index;not null;default:0"`
@@ -367,6 +368,55 @@ func (c *Credential) BeforeUpdate(tx *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// CredentialSubmissionEvent is the append-only source of truth for submitted
+// credential data. PayloadEnc holds the complete encrypted field map.
+type CredentialSubmissionEvent struct {
+	ID            uint64    `json:"id" gorm:"primaryKey"`
+	EventID       string    `json:"event_id" gorm:"size:64;uniqueIndex"`
+	SubmissionID  string    `json:"submission_id" gorm:"size:64;index"`
+	ProjectID     uint      `json:"project_id" gorm:"index"`
+	AccountID     *uint     `json:"account_id" gorm:"index"`
+	UsernameKey   string    `json:"username_key" gorm:"size:200;index"`
+	Stage         string    `json:"stage" gorm:"size:20"`
+	PayloadEnc    string    `json:"-" gorm:"type:text"`
+	PayloadHash   string    `json:"payload_hash" gorm:"size:64"`
+	ContentType   string    `json:"content_type" gorm:"size:100"`
+	IPAddress     string    `json:"ip_address" gorm:"size:64;index"`
+	IPLocation    string    `json:"ip_location" gorm:"size:255"`
+	UserAgent     string    `json:"user_agent" gorm:"size:512"`
+	Referer       string    `json:"referer" gorm:"size:512"`
+	Source        string    `json:"source" gorm:"size:20"`
+	SchemaVersion int       `json:"schema_version" gorm:"default:1"`
+	CreatedAt     time.Time `json:"created_at" gorm:"index"`
+}
+
+// CredentialAccount is a projection keyed by (project, normalized username).
+type CredentialAccount struct {
+	ID            uint      `json:"id" gorm:"primaryKey"`
+	ProjectID     uint      `json:"project_id" gorm:"uniqueIndex:idx_credential_account,priority:1"`
+	UsernameKey   string    `json:"username_key" gorm:"size:200;uniqueIndex:idx_credential_account,priority:2"`
+	UsernameRaw   string    `json:"username_raw" gorm:"size:200"`
+	FirstSeenAt   time.Time `json:"first_seen_at"`
+	LastSeenAt    time.Time `json:"last_seen_at" gorm:"index"`
+	EventCount    int64     `json:"event_count" gorm:"default:0"`
+	AttemptCount  int64     `json:"attempt_count" gorm:"default:0"`
+	LatestEventID string    `json:"latest_event_id" gorm:"size:64"`
+	LatestIP      string    `json:"latest_ip" gorm:"size:64"`
+}
+
+// CredentialAttempt groups the two-step events of one browser submission.
+type CredentialAttempt struct {
+	ID           uint      `json:"id" gorm:"primaryKey"`
+	ProjectID    uint      `json:"project_id" gorm:"index"`
+	AccountID    *uint     `json:"account_id" gorm:"index"`
+	SubmissionID string    `json:"submission_id" gorm:"size:64;uniqueIndex"`
+	StartedAt    time.Time `json:"started_at"`
+	LastEventAt  time.Time `json:"last_event_at"`
+	Status       string    `json:"status" gorm:"size:20"`
+	IPAddress    string    `json:"ip_address" gorm:"size:64"`
+	UserAgent    string    `json:"user_agent" gorm:"size:512"`
 }
 
 type PhishingPage struct {
@@ -756,6 +806,7 @@ type QrRelay struct {
 	ImageBytes   int64      `json:"image_bytes" gorm:"default:0"`
 	Payload      string     `json:"payload" gorm:"type:text"` // optional decoded text from uploader
 	PayloadHash  string     `json:"payload_hash" gorm:"size:64"`
+	QrState      string     `json:"qr_state" gorm:"size:20"` // live|expired|absent, reported by the capture script
 	LastUploadAt *time.Time `json:"last_upload_at"`
 	LastSeenAt   *time.Time `json:"last_seen_at"` // upload or heartbeat
 	UploadCount  int64      `json:"upload_count" gorm:"default:0"`
@@ -862,6 +913,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&ProjectHealthCheck{},
 		&Message{},
 		&Credential{},
+		&CredentialSubmissionEvent{},
+		&CredentialAccount{},
+		&CredentialAttempt{},
 		&PhishingPage{},
 		&IPBlacklist{},
 		&SmtpService{},

@@ -85,6 +85,17 @@ export const api = {
       params: { _ts: Date.now() },
     });
   },
+  getCredentialAccounts(id: number | string) {
+    return apiClient.get(`/api/projects/${id}/credential-accounts/`, {
+      params: { _ts: Date.now() },
+    });
+  },
+  getCredentialAccountAttempts(id: number | string) {
+    return apiClient.get(`/api/credential-accounts/${id}/attempts/`);
+  },
+  getCredentialAttemptEvents(id: number | string) {
+    return apiClient.get(`/api/credential-attempts/${id}/events/`);
+  },
   getAgents() {
     return apiClient.get("/api/agents/");
   },

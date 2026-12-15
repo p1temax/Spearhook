@@ -24,6 +24,7 @@ type QrRelay = {
   last_upload_at?: string;
   last_seen_at?: string;
   health?: string;
+  qr_state?: string;
   upload_token?: string;
   created_at: string;
 };
@@ -288,9 +289,14 @@ export default function WorkbenchQrPhishingPage() {
                     </code>
                   </td>
                   <td className="px-4 py-2">
-                    <Badge variant={healthVariant(row.health)}>
-                      {healthLabel(row.health, t)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={healthVariant(row.health)}>
+                        {healthLabel(row.health, t)}
+                      </Badge>
+                      {row.health === "online" && row.qr_state === "expired" ? (
+                        <Badge variant="warning">{t("workbench.qrStateExpired")}</Badge>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="px-4 py-2">{row.upload_count}</td>
                   <td className="px-4 py-2 text-slate-500">

@@ -29,6 +29,7 @@ type Robot = {
   id: number;
   name: string;
   robot_type: string;
+  locale?: string;
   webhook: string;
   secret?: string;
   description?: string;
@@ -43,9 +44,18 @@ const PLATFORMS = [
   "discord",
 ] as const;
 
+const WEBHOOK_LOCALES = [
+  { value: "zh-CN", label: "简体中文" },
+  { value: "en", label: "English" },
+  { value: "zh-TW", label: "繁體中文" },
+  { value: "ja", label: "日本語" },
+  { value: "ko", label: "한국어" },
+] as const;
+
 type FormState = {
   name: string;
   robot_type: string;
+  locale: string;
   webhook: string;
   secret: string;
   description: string;
@@ -54,6 +64,7 @@ type FormState = {
 const emptyForm = (): FormState => ({
   name: "",
   robot_type: "feishu",
+  locale: "zh-CN",
   webhook: "",
   secret: "",
   description: "",
@@ -112,6 +123,7 @@ export default function RobotsPage() {
     setForm({
       name: record.name || "",
       robot_type: record.robot_type || "feishu",
+      locale: record.locale || "zh-CN",
       webhook: record.webhook || "",
       secret: record.secret || "",
       description: record.description || "",
@@ -342,6 +354,25 @@ export default function RobotsPage() {
                       </option>
                     ))}
                   </NativeSelect>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="robot-locale">{t("robot.locale")}</Label>
+                  <NativeSelect
+                    id="robot-locale"
+                    value={form.locale}
+                    onChange={(e) =>
+                      setForm({ ...form, locale: e.target.value })
+                    }
+                  >
+                    {WEBHOOK_LOCALES.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                  <p className="text-xs text-slate-500">
+                    {t("robot.localeHelp")}
+                  </p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="robot-webhook">{t("robot.webhook")}</Label>

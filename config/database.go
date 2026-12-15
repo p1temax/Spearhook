@@ -5,35 +5,39 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/glebarez/sqlite"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
 
-// InitializeDatabase initializes database connection
-func InitializeDatabase(dbPath string) error {
+// InitializeDatabaseFromConfig opens the PostgreSQL control-plane database.
+// SQLite remains supported only by the one-time migration tool and tests.
+func InitializeDatabaseFromConfig() error {
+	dsn := DatabaseDSN()
+	if dsn == "" {
+		return fmt.Errorf("database.dsn is required (PostgreSQL)")
+	}
+	if err := os.MkdirAll(filepath.Dir(DatabasePath()), 0755); err != nil {
+		return fmt.Errorf("failed to create data directory: %w", err)
+	}
+
 	var err error
-
-	// Create directory for database if it doesn't exist
-	dbDir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dbDir, 0755); err != nil {
-		return fmt.Errorf("failed to create database directory: %w", err)
-	}
-
-	// Configure GORM - use silent mode to avoid debug output
-	config := &gorm.Config{
+	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
-	}
-
-	// Open database connection
-	DB, err = gorm.Open(sqlite.Open(dbPath), config)
+	})
 	if err != nil {
-		return fmt.Errorf("failed to connect to database: %w", err)
+		return fmt.Errorf("failed to connect to PostgreSQL: %w", err)
 	}
 
-	// Return DB, migrations will be run by caller
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return fmt.Errorf("failed to access database pool: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(DatabaseMaxOpenConns())
+	sqlDB.SetMaxIdleConns(DatabaseMaxIdleConns())
+	sqlDB.SetConnMaxLifetime(DatabaseConnMaxLifetime())
 	return nil
 }
 

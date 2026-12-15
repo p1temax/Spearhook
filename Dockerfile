@@ -15,7 +15,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend-build /src/frontend/dist ./frontend/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/spearhook .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/spearhook . \
+    && CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/migrate-db ./cmd/migrate-db
 
 # ---- Runtime with headless Chromium for SPA / QR clone ----
 FROM alpine:3.20
@@ -31,6 +32,7 @@ RUN apk add --no-cache \
 
 WORKDIR /app
 COPY --from=go-build /out/spearhook /app/spearhook
+COPY --from=go-build /out/migrate-db /app/migrate-db
 COPY config.yaml.example /app/config.yaml.example
 RUN mkdir -p /app/data
 

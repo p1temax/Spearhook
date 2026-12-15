@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildAccessUrl,
+  getProjectPrimaryAction,
   getProjectRuntimeStatus,
   getContainerStatusColor,
   getContainerStatusLabel,
@@ -140,6 +141,88 @@ describe("normalizeRuntimeLog", () => {
   it("returns empty string for falsy input", () => {
     assert.equal(normalizeRuntimeLog(null), "");
     assert.equal(normalizeRuntimeLog(""), "");
+  });
+});
+
+describe("getProjectPrimaryAction", () => {
+  it("builds a new Docker project before starting it", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        build_status: "pending",
+        docker_image: "",
+      }),
+      "build",
+    );
+  });
+
+  it("shows building while the image build runs", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        build_status: "building",
+        docker_image: "",
+      }),
+      "building",
+    );
+  });
+
+  it("offers rebuild after a failed build", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        build_status: "failed",
+        docker_image: "old-image",
+      }),
+      "rebuild",
+    );
+  });
+
+  it("starts a Docker project once an image exists", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        build_status: "success",
+        docker_image: "app:1",
+      }),
+      "start-container",
+    );
+  });
+
+  it("starts legacy Docker rows that predate build_status", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        docker_image: "app:legacy",
+      }),
+      "start-container",
+    );
+  });
+
+  it("stops running projects before any build action", () => {
+    assert.equal(
+      getProjectPrimaryAction({
+        run_mode: "docker",
+        container_status: "running",
+        build_status: "failed",
+        docker_image: "app:1",
+      }),
+      "stop",
+    );
+  });
+
+  it("keeps local Flask on start-local", () => {
+    assert.equal(
+      getProjectPrimaryAction({ run_mode: "local", container_status: "stopped" }),
+      "start-local",
+    );
+  });
+
+  it("keeps Agent-hosted projects on manage", () => {
+    assert.equal(
+      getProjectPrimaryAction({ run_mode: "docker", agent_ids: [7] }),
+      "manage",
+    );
   });
 });
 

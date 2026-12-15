@@ -18,6 +18,9 @@ type credentialPayload struct {
 	Password     string `json:"password" form:"password"`
 	CaptchaValue string `json:"captchavalue" form:"captchavalue"`
 	IPAddress    string `json:"ip_address" form:"ip_address"`
+	SubmissionID string `json:"submission_id" form:"submission_id"`
+	EventID      string `json:"event_id" form:"event_id"`
+	Stage        string `json:"stage" form:"stage"`
 }
 
 func normalizeSubmittedIP(value string) string {
@@ -96,7 +99,25 @@ func CreateCredential(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, credential)
+	event, err := recordCredentialSubmission(db, credentialSubmissionInput{
+		ProjectID: projectID, SubmissionID: payload.SubmissionID, EventID: payload.EventID,
+		Stage: payload.Stage,
+		Fields: map[string]any{
+			"username": payload.Username, "password": payload.Password,
+			"captchavalue": payload.CaptchaValue, "ip_address": sourceIP,
+			"submission_id": payload.SubmissionID, "event_id": payload.EventID,
+			"stage": payload.Stage,
+		},
+		IPAddress: sourceIP, IPLocation: credential.IPLocation,
+		UserAgent: c.Request.UserAgent(), Referer: c.Request.Referer(),
+		Source: "direct", ContentType: c.ContentType(),
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to record credential event"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"credential": credential, "event": event})
 }
 
 // GetCredentials retrieves all credentials

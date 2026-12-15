@@ -5,8 +5,8 @@
 #   ./scripts/deploy-remote.sh <host> [user] [ssh_port]
 #
 # Examples:
-#   ./scripts/deploy-remote.sh 203.0.113.10 root 22
-#   SSH_PASSWORD=... PORT=8001 REMOTE_DIR=/opt/spearhook-test SERVICE_NAME=spearhook-test ./scripts/deploy-remote.sh example.com ubuntu 22
+#   DB_DSN='host=... dbname=spearhook ...' ./scripts/deploy-remote.sh 203.0.113.10 root 22
+#   DB_DSN='host=... dbname=spearhook ...' SSH_PASSWORD=... PORT=8001 REMOTE_DIR=/opt/spearhook-test SERVICE_NAME=spearhook-test ./scripts/deploy-remote.sh example.com ubuntu 22
 #
 # Requirements:
 #   - SSH access as root (or sudo-capable user); key (BatchMode) or SSH_PASSWORD.
@@ -25,6 +25,11 @@ REMOTE_DIR=${REMOTE_DIR:-/opt/spearhook}
 PORT=${PORT:-8000}
 SERVICE_NAME=${SERVICE_NAME:-spearhook}
 PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://$HOST:$PORT}
+DB_DSN=${DB_DSN:-}
+if [ -z "$DB_DSN" ]; then
+  echo "DB_DSN is required (PostgreSQL DSN)" >&2
+  exit 2
+fi
 if [ -n "${SSH_PASSWORD:-}" ]; then
   ASKPASS_FILE=$(mktemp)
   printf '#!/bin/sh\necho %q\n' "$SSH_PASSWORD" >"$ASKPASS_FILE"
@@ -64,7 +69,7 @@ scp "${SCP_OPTS[@]}" "$ROOT_DIR/config.yaml.example" "$REMOTE_USER@$HOST:$REMOTE
 
 echo "==> installing config/service and starting"
 ssh "${SSH_OPTS[@]}" "$REMOTE_USER@$HOST" \
-  "REMOTE_DIR='$REMOTE_DIR' SERVICE_NAME='$SERVICE_NAME' PUBLIC_BASE_URL='$PUBLIC_BASE_URL' PORT='$PORT' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_DIR='$REMOTE_DIR' SERVICE_NAME='$SERVICE_NAME' PUBLIC_BASE_URL='$PUBLIC_BASE_URL' PORT='$PORT' DB_DSN='$DB_DSN' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 cd "$REMOTE_DIR"
 if [ ! -f config.yaml ]; then
@@ -83,6 +88,7 @@ server:
 
 database:
   path: ./data/fishing.db
+  dsn: "$DB_DSN"
 
 security:
   encryption_key: "$ENC"

@@ -21,6 +21,13 @@ pip install -r requirements.txt
 python qr_relay.py --pick-region -c config.yaml
 python qr_relay.py -c config.yaml`;
 
+const SCRIPT_COMMANDS_WINDOWS = `python -m venv .venv
+.venv\\Scripts\\activate
+pip install --only-binary=:all: -r requirements.txt
+
+python qr_relay.py --pick-region -c config.yaml
+python qr_relay.py -c config.yaml`;
+
 export function QrScriptUsage() {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -47,8 +54,13 @@ export function QrScriptUsage() {
               <li>{t("workbench.qrScriptStep3")}</li>
               <li>{t("workbench.qrScriptStep4")}</li>
             </ol>
+            <p className="text-xs font-medium text-slate-500">{t("workbench.qrScriptPosixLabel")}</p>
             <pre className="overflow-x-auto rounded-md bg-slate-50 p-3 text-xs text-slate-700">
               {SCRIPT_COMMANDS}
+            </pre>
+            <p className="text-xs font-medium text-slate-500">{t("workbench.qrScriptWindowsLabel")}</p>
+            <pre className="overflow-x-auto rounded-md bg-slate-50 p-3 text-xs text-slate-700">
+              {SCRIPT_COMMANDS_WINDOWS}
             </pre>
             <p className="text-xs text-slate-500">{t("workbench.qrScriptNote")}</p>
           </CollapsibleContent>

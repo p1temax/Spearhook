@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,7 +32,11 @@ type RuntimeFileConfig struct {
 		GinMode string `yaml:"gin_mode"`
 	} `yaml:"server"`
 	Database struct {
-		Path string `yaml:"path"`
+		Path                   string `yaml:"path"`
+		DSN                    string `yaml:"dsn"`
+		MaxOpenConns           int    `yaml:"max_open_conns"`
+		MaxIdleConns           int    `yaml:"max_idle_conns"`
+		ConnMaxLifetimeSeconds int    `yaml:"conn_max_lifetime_seconds"`
 	} `yaml:"database"`
 	Security struct {
 		EncryptionKey            string `yaml:"encryption_key"`
@@ -84,6 +89,12 @@ func BootstrapRuntimeConfig() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if value := strings.TrimSpace(os.Getenv("SPEARHOOK_DB_DSN")); value != "" {
+		cfg.Database.DSN = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SPEARHOOK_DB_PATH")); value != "" {
+		cfg.Database.Path = value
+	}
 
 	applyRuntimeDefaults(&cfg)
 	runtimeConfig = cfg
@@ -123,6 +134,15 @@ func applyRuntimeDefaults(cfg *RuntimeFileConfig) {
 	}
 
 	cfg.Database.Path = normalizeOrDefault(cfg.Database.Path, defaultDBPath)
+	if cfg.Database.MaxOpenConns <= 0 {
+		cfg.Database.MaxOpenConns = 25
+	}
+	if cfg.Database.MaxIdleConns <= 0 {
+		cfg.Database.MaxIdleConns = 5
+	}
+	if cfg.Database.ConnMaxLifetimeSeconds <= 0 {
+		cfg.Database.ConnMaxLifetimeSeconds = 1800
+	}
 	cfg.Container.SSLCertPath = normalizeOrDefault(cfg.Container.SSLCertPath, defaultContainerSSLCertPath)
 	cfg.Container.SSLKeyPath = normalizeOrDefault(cfg.Container.SSLKeyPath, defaultContainerSSLKeyPath)
 }
@@ -189,6 +209,22 @@ func ServerPort() int {
 
 func DatabasePath() string {
 	return runtimeConfig.Database.Path
+}
+
+func DatabaseDSN() string {
+	return strings.TrimSpace(runtimeConfig.Database.DSN)
+}
+
+func DatabaseMaxOpenConns() int {
+	return runtimeConfig.Database.MaxOpenConns
+}
+
+func DatabaseMaxIdleConns() int {
+	return runtimeConfig.Database.MaxIdleConns
+}
+
+func DatabaseConnMaxLifetime() time.Duration {
+	return time.Duration(runtimeConfig.Database.ConnMaxLifetimeSeconds) * time.Second
 }
 
 func EncryptionKey() string {

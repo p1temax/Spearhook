@@ -2,6 +2,17 @@ package config
 
 import "testing"
 
+func TestApplyRuntimeDefaultsSetsPoolDefaults(t *testing.T) {
+	var cfg RuntimeFileConfig
+	applyRuntimeDefaults(&cfg)
+	if cfg.Database.MaxOpenConns <= 0 || cfg.Database.MaxIdleConns <= 0 || cfg.Database.ConnMaxLifetimeSeconds <= 0 {
+		t.Fatalf("pool defaults were not applied: %+v", cfg.Database)
+	}
+	if cfg.Database.Path == "" {
+		t.Fatal("data path default was not applied")
+	}
+}
+
 func TestFindInsecureSecuritySettings(t *testing.T) {
 	var cfg RuntimeFileConfig
 	cfg.Security.EncryptionKey = exampleEncryptionKey

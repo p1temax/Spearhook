@@ -8,14 +8,16 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"spearhook/config"
 	"spearhook/handlers"
-	"spearhook/platform/hostmetrics"
 	"spearhook/middleware"
 	"spearhook/models"
+	"spearhook/platform/hostmetrics"
 	"spearhook/utils"
 
 	"github.com/gin-contrib/cors"
@@ -76,7 +78,7 @@ func main() {
 
 	// Initialize database
 	dbPath := config.DatabasePath()
-	if err := config.InitializeDatabase(dbPath); err != nil {
+	if err := config.InitializeDatabaseFromConfig(); err != nil {
 		checks = append(checks, utils.StartupCheck{
 			Name: "Database", OK: false, Detail: err.Error(),
 		})
@@ -93,6 +95,24 @@ func main() {
 	checks = append(checks, utils.StartupCheck{
 		Name: "Database", OK: true, Detail: "connected",
 	})
+	if err := handlers.BackfillCredentialEvents(config.GetDB()); err != nil {
+		checks = append(checks, utils.StartupCheck{
+			Name: "Credential events", OK: false, Detail: err.Error(),
+		})
+	} else {
+		checks = append(checks, utils.StartupCheck{
+			Name: "Credential events", OK: true, Detail: "ready",
+		})
+	}
+	if err := handlers.RecoverInterruptedJobs(config.GetDB()); err != nil {
+		checks = append(checks, utils.StartupCheck{
+			Name: "Startup recovery", OK: false, Detail: err.Error(),
+		})
+	} else {
+		checks = append(checks, utils.StartupCheck{
+			Name: "Startup recovery", OK: true, Detail: "ready",
+		})
+	}
 
 	if err := handlers.SyncEnabledIPBlacklistToHostFirewall(config.GetDB()); err != nil {
 		checks = append(checks, utils.StartupCheck{
@@ -156,16 +176,40 @@ func main() {
 	r.RedirectFixedPath = false
 
 	platformBasicAuth := middleware.RequirePlatformBasicAuth()
+	ipGuard := middleware.RequireIPNotBlacklisted()
+
+	r.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	r.GET("/readyz", func(c *gin.Context) {
+		db := config.GetDB()
+		if db == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not-ready", "error": "database not initialized"})
+			return
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not-ready", "error": err.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := sqlDB.PingContext(ctx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not-ready", "error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ready"})
+	})
 
 	// Public routes
 	public := r.Group("/api/auth")
 	{
-		both(public, http.MethodPost, "/register/", platformBasicAuth, handlers.Register)
-		both(public, http.MethodPost, "/login/", platformBasicAuth, handlers.Login)
-		both(public, http.MethodPost, "/logout/", platformBasicAuth, handlers.Logout)
-		both(public, http.MethodPost, "/container_token/", handlers.GetContainerToken)
+		both(public, http.MethodPost, "/register/", platformBasicAuth, ipGuard, handlers.Register)
+		both(public, http.MethodPost, "/login/", platformBasicAuth, ipGuard, handlers.Login)
+		both(public, http.MethodPost, "/logout/", platformBasicAuth, ipGuard, handlers.Logout)
+		both(public, http.MethodPost, "/container_token/", ipGuard, handlers.GetContainerToken)
 	}
-	both(r, http.MethodPost, "/api/auth/token/refresh/", platformBasicAuth, func(c *gin.Context) {
+	both(r, http.MethodPost, "/api/auth/token/refresh/", platformBasicAuth, ipGuard, func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Refresh endpoint"})
 	})
 
@@ -176,9 +220,9 @@ func main() {
 	}
 
 	// QR relay upload (token auth, image-only) + heartbeat + public image host.
-	both(r, http.MethodPost, "/api/qr-relay/frames/", handlers.UploadQrRelayFrame)
-	both(r, http.MethodPost, "/api/qr-relay/heartbeat/", handlers.HeartbeatQrRelay)
-	r.GET("/q/:slug", handlers.ServeQrRelayImage)
+	both(r, http.MethodPost, "/api/qr-relay/frames/", ipGuard, handlers.UploadQrRelayFrame)
+	both(r, http.MethodPost, "/api/qr-relay/heartbeat/", ipGuard, handlers.HeartbeatQrRelay)
+	r.GET("/q/:slug", ipGuard, handlers.ServeQrRelayImage)
 
 	agentRuntime := r.Group("/api/agent")
 	{
@@ -281,6 +325,10 @@ func main() {
 		both(protected, http.MethodPost, "/projects/:id/restart_local/", handlers.RestartLocalFlask)
 		both(protected, http.MethodGet, "/projects/:id/container_log/", handlers.ContainerLog)
 		both(protected, http.MethodGet, "/projects/:id/credentials/", handlers.GetProjectCredentials)
+		both(protected, http.MethodGet, "/projects/:id/credential-accounts/", handlers.GetCredentialAccounts)
+		both(protected, http.MethodGet, "/credential-accounts/:id/attempts/", handlers.GetCredentialAccountAttempts)
+		both(protected, http.MethodGet, "/credential-attempts/:id/events/", handlers.GetCredentialAttemptEvents)
+		both(protected, http.MethodGet, "/credential-events/:id/", handlers.GetCredentialEvent)
 
 		both(protected, http.MethodGet, "/messages/", handlers.GetMessages)
 		both(protected, http.MethodGet, "/messages/:id/", handlers.GetMessage)
@@ -363,7 +411,7 @@ func main() {
 	}
 
 	// Mail tracking catch-all MUST be last among /api GET routes.
-	r.GET("/api/:slug", handlers.DispatchMailTracking)
+	r.GET("/api/:slug", ipGuard, handlers.DispatchMailTracking)
 
 	// Serve static frontend files using StaticFS
 	frontendDist, err := fs.Sub(frontendFS, "frontend/dist")
@@ -464,11 +512,29 @@ func main() {
 	})
 	utils.PrintStartupChecksPanel("Startup checks", checks)
 
-	if err := r.Run(":" + port); err != nil {
-		utils.PrintStartupChecksPanel("Startup checks", []utils.StartupCheck{{
-			Name: "Listen", OK: false, Detail: err.Error(),
-		}})
-		os.Exit(1)
+	server := &http.Server{Addr: ":" + port, Handler: r}
+	shutdownSignal, stopSignals := signal.NotifyContext(
+		context.Background(), os.Interrupt, syscall.SIGTERM,
+	)
+	defer stopSignals()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		if err != nil && err != http.ErrServerClosed {
+			utils.PrintStartupChecksPanel("Startup checks", []utils.StartupCheck{{
+				Name: "Listen", OK: false, Detail: err.Error(),
+			}})
+			os.Exit(1)
+		}
+	case <-shutdownSignal.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
 	}
 }
 
