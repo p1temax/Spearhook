@@ -452,7 +452,6 @@ Sensitive fields are encrypted at rest with AES-GCM using `security.encryption_k
 | [docs/agent-deployment.md](docs/agent-deployment.md) | Remote agent setup: systemd, Windows service & reverse proxy |
 | [docs/placeholders.en.md](docs/placeholders.en.md) | Complete HTML landing-page & email template placeholder reference |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI-native orchestration architecture (tool registry, SSE & guardrails) |
-| [docs/ai-native-target.md](docs/ai-native-target.md) | AI-native target product vision & architecture principles |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI-native feasibility assessment & roadmap |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Hosting the read-only static demo on Cloudflare Pages |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | Local QR screen-capture uploader guide |

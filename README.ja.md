@@ -447,7 +447,6 @@ JS レンダリングにはヘッドレス Chromium（`chromedp`）が必要で�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | リモート Agent 導入：systemd、Windows サービス、リバースプロキシ |
 | [docs/placeholders.ja.md](docs/placeholders.ja.md) | HTML ランディングページ・メールテンプレートのプレースホルダー一覧 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI ネイティブオーケストレーション設計（ツール・SSE・境界制御） |
-| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native の目標プロダクト像とアーキテクチャ原則 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 実現性評価とロードマップ |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Cloudflare Pages での静的デモホスティング手順 |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | ローカル QR キャプチャ送信スクリプト詳細ガイド |

@@ -453,7 +453,6 @@ SPA 页面抓取依赖无头 Chromium（`chromedp`）。官方 Docker 镜像已�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | 远程 Agent 部署：systemd、Windows 服务与反向代理配置 |
 | [docs/placeholders.zh.md](docs/placeholders.zh.md) | 落地页 HTML 与邮件模板占位符完整参考 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI 原生编排架构设计（工具注册、SSE 流与执行边界） |
-| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native 目标产品形态与架构原则 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 可行性评估与演进路径 |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | 只读演示站点在 Cloudflare Pages 上的托管指南 |
 | [scripts/qr-relay/README.zh.md](scripts/qr-relay/README.zh.md) | 二维码本地截屏采集端详细使用说明 |

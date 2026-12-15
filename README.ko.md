@@ -447,7 +447,6 @@ JS 렌더링 페이지 수집에는 헤드리스 Chromium(`chromedp`)이 필요�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | 원격 Agent 배포: systemd, Windows 서비스, 리버스 프록시 |
 | [docs/placeholders.ko.md](docs/placeholders.ko.md) | HTML 랜딩 페이지 및 메일 템플릿 플레이스홀더 전체 안내 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI 네이티브 오케스트레이션 아키텍처 (도구, SSE, 가드레일) |
-| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native 목표 제품 형태 및 아키텍처 원칙 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 타당성 평가 및 로드맵 |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Cloudflare Pages 정적 데모 호스팅 가이드 |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | 로컬 QR 화면 캡처 업로더 상세 가이드 |
