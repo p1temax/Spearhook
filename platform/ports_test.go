@@ -3,13 +3,19 @@ package platform
 import "testing"
 
 func TestValidatePublicPort(t *testing.T) {
-	if err := ValidatePublicPort(6000); err == nil {
-		t.Fatal("6000 is browser-blocked and must be rejected")
+	for _, blocked := range []uint{6000, 6665, 6666, 6667, 6668, 6669, 10080} {
+		if err := ValidatePublicPort(blocked); err == nil {
+			t.Fatalf("%d is browser-blocked and must be rejected", blocked)
+		}
 	}
-	if err := ValidatePublicPort(8080); err != nil {
-		t.Fatalf("8080 should be allowed: %v", err)
+	for _, allowed := range []uint{1, 80, 443, 8080, 9000, 65535} {
+		if err := ValidatePublicPort(allowed); err != nil {
+			t.Fatalf("%d should be allowed: %v", allowed, err)
+		}
 	}
-	if err := ValidatePublicPort(0); err == nil {
-		t.Fatal("0 must be rejected")
+	for _, invalid := range []uint{0, 65536} {
+		if err := ValidatePublicPort(invalid); err == nil {
+			t.Fatalf("%d must be rejected", invalid)
+		}
 	}
 }

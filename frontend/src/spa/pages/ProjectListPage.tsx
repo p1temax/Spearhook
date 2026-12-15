@@ -3,17 +3,23 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { Plus } from "lucide-react";
+import { Box, Check, CheckCircle2, Copy, Plus, RefreshCw, Terminal, XCircle } from "lucide-react";
 import { api } from "@/api";
 import { isAdminRole, useAuthStore } from "@/auth/auth-store";
 import { useI18n } from "@/i18n";
 import {
   buildAccessUrl,
+  DEFAULT_PUBLIC_PORT,
   getProjectRuntimeStatus,
+  MAX_PUBLIC_PORT,
+  MIN_PUBLIC_PORT,
+  validatePublicPort,
 } from "@/utils/projectDetailHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Label } from "@/components/ui/label";
@@ -48,6 +54,20 @@ type Agent = {
 };
 type QrRelayOption = { id: number; name: string; slug?: string; enabled?: boolean };
 type PageBuilderOption = { id: number; name: string; url?: string };
+
+type RuntimeCheckItem = {
+  ok: boolean;
+  summary: string;
+  detail?: string;
+  suggestion?: string;
+  latency_ms?: number;
+};
+
+type RuntimeEnvReport = {
+  checked_at: string;
+  docker: RuntimeCheckItem;
+  flask: RuntimeCheckItem;
+};
 
 export type ProjectRow = {
   id: number;
@@ -123,7 +143,7 @@ type FormState = {
   frontend_route: string;
   login_url: string;
   use_https: boolean;
-  port: number;
+  port: string;
   robots: number[];
   agent_ids: (number | string)[];
   qr_relay_id: string;
@@ -136,7 +156,7 @@ const emptyForm = (): FormState => ({
   frontend_route: "",
   login_url: "",
   use_https: false,
-  port: 8080,
+  port: String(DEFAULT_PUBLIC_PORT),
   robots: [],
   agent_ids: [PLATFORM],
   qr_relay_id: "",
@@ -151,6 +171,9 @@ export default function ProjectListPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [qrRelays, setQrRelays] = useState<QrRelayOption[]>([]);
   const [pageBuilderPages, setPageBuilderPages] = useState<PageBuilderOption[]>([]);
+  const [runtimeEnv, setRuntimeEnv] = useState<RuntimeEnvReport | null>(null);
+  const [envLoading, setEnvLoading] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
 
@@ -225,13 +248,38 @@ export default function ProjectListPage() {
     }
   }, [showToast, t]);
 
+  const fetchRuntimeEnv = useCallback(async (refresh = false) => {
+    setEnvLoading(true);
+    try {
+      const { data } = await api.getEnvironmentCheck(refresh);
+      if (data?.docker && data?.flask) {
+        setRuntimeEnv(data as RuntimeEnvReport);
+      }
+    } catch {
+      /* non-blocking status bar */
+    } finally {
+      setEnvLoading(false);
+    }
+  }, []);
+
+  const copyCommand = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1600);
+    } catch {
+      /* clipboard may be unavailable on non-HTTPS origins */
+    }
+  };
+
   useEffect(() => {
     fetchProjects();
     fetchRobots();
     fetchAgents();
     fetchQrRelays();
     fetchPageBuilderPages();
-  }, [fetchProjects, fetchRobots, fetchAgents, fetchQrRelays, fetchPageBuilderPages]);
+    void fetchRuntimeEnv(false);
+  }, [fetchProjects, fetchRobots, fetchAgents, fetchQrRelays, fetchPageBuilderPages, fetchRuntimeEnv]);
 
   const accessUrl = (record: ProjectRow) =>
     buildAccessUrl(record, typeof window !== "undefined" ? window.location.hostname : "localhost");
@@ -256,7 +304,7 @@ export default function ProjectListPage() {
       frontend_route: record.frontend_route || "",
       login_url: record.login_url || "",
       use_https: !!record.use_https,
-      port: record.port || 8080,
+      port: String(record.port || DEFAULT_PUBLIC_PORT),
       robots: record.robot_ids || [],
       agent_ids: record.agent_ids?.length ? record.agent_ids : [PLATFORM],
       qr_relay_id: record.qr_relay_id ? String(record.qr_relay_id) : "",
@@ -291,7 +339,12 @@ export default function ProjectListPage() {
     if (!form.run_mode) return t("project.runModeRequired");
     if (!form.frontend_route.trim()) return t("project.frontendRouteRequired");
     if (!form.login_url.trim()) return t("project.originUrlRequired");
-    if (!form.port) return t("project.servicePortRequired");
+    const portErr = validatePublicPort(form.port);
+    if (portErr === "required") return t("project.servicePortRequired");
+    if (portErr === "range") return t("project.servicePortRange");
+    if (portErr === "unsafe") {
+      return t("project.servicePortUnsafe", { port: form.port.trim() });
+    }
     if (modalMode === "create" && !form.phishing_page_id) {
       return t("project.htmlPageRequired");
     }
@@ -322,7 +375,7 @@ export default function ProjectListPage() {
       fd.append("frontend_route", form.frontend_route);
       fd.append("login_url", form.login_url);
       fd.append("use_https", String(form.use_https));
-      fd.append("port", String(form.port));
+      fd.append("port", form.port.trim());
       fd.append("robots", JSON.stringify(form.robots));
       const agentIds = form.agent_ids.filter((id) => id !== PLATFORM);
       fd.append("agent_ids", JSON.stringify(agentIds));
@@ -546,10 +599,145 @@ export default function ProjectListPage() {
           <h1 className="text-xl font-semibold">{t("nav.projects")}</h1>
           <p className="text-sm text-slate-500">{t("project.subtitle")}</p>
         </div>
-        <Button onClick={openCreate}>
-          <Plus className="h-4 w-4" />
-          {t("project.newProject")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-9 gap-2.5 px-3 text-xs font-medium text-muted-foreground hover:text-foreground"
+                title={t("project.envTitle")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full",
+                      !runtimeEnv
+                        ? "bg-muted-foreground/40"
+                        : runtimeEnv.docker.ok
+                          ? "bg-emerald-500"
+                          : "bg-red-500",
+                    )}
+                  />
+                  Docker
+                </span>
+                <span aria-hidden className="h-3 w-px bg-border" />
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full",
+                      !runtimeEnv
+                        ? "bg-muted-foreground/40"
+                        : runtimeEnv.flask.ok
+                          ? "bg-emerald-500"
+                          : "bg-red-500",
+                    )}
+                  />
+                  Flask
+                </span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 p-3">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground">
+                  {t("project.envTitle")}
+                </span>
+                <button
+                  type="button"
+                  disabled={envLoading}
+                  onClick={() => void fetchRuntimeEnv(true)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  title={t("common.refresh")}
+                >
+                  <RefreshCw className={cn("h-3 w-3", envLoading && "animate-spin")} />
+                  {t("common.refresh")}
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      key: "docker",
+                      label: t("project.envDockerDaemon"),
+                      icon: Box,
+                      item: runtimeEnv?.docker,
+                    },
+                    {
+                      key: "flask",
+                      label: t("project.envFlaskRuntime"),
+                      icon: Terminal,
+                      item: runtimeEnv?.flask,
+                    },
+                  ] as const
+                ).map(({ key, label, icon: Icon, item }) => (
+                  <div
+                    key={key}
+                    className="rounded-md border border-border/80 bg-muted/30 p-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                        {label}
+                      </span>
+                      {item ? (
+                        <Badge
+                          variant={item.ok ? "success" : "danger"}
+                          className="h-4 gap-1 px-1.5 text-[10px]"
+                        >
+                          {item.ok ? (
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                          ) : (
+                            <XCircle className="h-2.5 w-2.5" />
+                          )}
+                          {item.ok
+                            ? t("project.envReady")
+                            : t("project.envUnavailable")}
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                          {t("project.envChecking")}
+                        </Badge>
+                      )}
+                    </div>
+                    {item ? (
+                      <div className="mt-1 space-y-1">
+                        <p className="text-[11px] text-muted-foreground">{item.summary}</p>
+                        {item.detail ? (
+                          <p className="break-all font-mono text-[10px] text-muted-foreground/80">
+                            {item.detail}
+                          </p>
+                        ) : null}
+                        {!item.ok && item.suggestion ? (
+                          <div className="mt-1 flex items-center justify-between gap-1.5 rounded bg-background px-2 py-1 ring-1 ring-border/70">
+                            <span className="min-w-0 break-all font-mono text-[10px] text-foreground/85">
+                              {item.suggestion}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copyCommand(key, item.suggestion!)}
+                              className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                              title="Copy"
+                            >
+                              {copiedKey === key ? (
+                                <Check className="h-3 w-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+          <Button onClick={openCreate}>
+            <Plus className="h-4 w-4" />
+            {t("project.newProject")}
+          </Button>
+        </div>
       </div>
 
       <Card>
@@ -686,26 +874,57 @@ export default function ProjectListPage() {
               <Label className="flex h-9 items-center justify-end whitespace-nowrap text-right text-sm leading-none">
                 {t("project.runMode")}
               </Label>
-              <div className="flex min-h-9 flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={form.run_mode === "docker" ? "default" : "outline"}
-                  onClick={() => setForm({ ...form, run_mode: "docker" })}
-                >
-                  Docker
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={form.run_mode === "local" ? "default" : "outline"}
-                  onClick={() => setForm({ ...form, run_mode: "local" })}
-                >
-                  {t("project.localFlask")}
-                </Button>
-                <span className="text-xs text-slate-500">
-                  {t("project.runModeHelp")}
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex min-h-9 flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={form.run_mode === "docker" ? "default" : "outline"}
+                    className="gap-1.5"
+                    onClick={() => setForm({ ...form, run_mode: "docker" })}
+                  >
+                    {runtimeEnv ? (
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          runtimeEnv.docker.ok ? "bg-emerald-400" : "bg-red-400",
+                        )}
+                      />
+                    ) : null}
+                    Docker
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={form.run_mode === "local" ? "default" : "outline"}
+                    className="gap-1.5"
+                    onClick={() => setForm({ ...form, run_mode: "local" })}
+                  >
+                    {runtimeEnv ? (
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          runtimeEnv.flask.ok ? "bg-emerald-400" : "bg-red-400",
+                        )}
+                      />
+                    ) : null}
+                    {t("project.localFlask")}
+                  </Button>
+                  <span className="text-xs text-slate-500">
+                    {t("project.runModeHelp")}
+                  </span>
+                </div>
+                {runtimeEnv && form.run_mode === "docker" && !runtimeEnv.docker.ok ? (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    {t("project.envDockerModeHint")}
+                  </p>
+                ) : null}
+                {runtimeEnv && form.run_mode === "local" && !runtimeEnv.flask.ok ? (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    {t("project.envLocalModeHint")}
+                    {runtimeEnv.flask.suggestion ? ` (${runtimeEnv.flask.suggestion})` : ""}
+                  </p>
+                ) : null}
               </div>
 
               <Label
@@ -775,12 +994,12 @@ export default function ProjectListPage() {
                 <Input
                   id="port"
                   type="number"
-                  min={8080}
-                  max={8180}
-                  className="w-28"
+                  min={MIN_PUBLIC_PORT}
+                  max={MAX_PUBLIC_PORT}
+                  className="w-32"
                   value={form.port}
                   onChange={(e) =>
-                    setForm({ ...form, port: Number(e.target.value) || 8080 })
+                    setForm({ ...form, port: e.target.value })
                   }
                   placeholder={
                     form.run_mode === "local"

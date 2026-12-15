@@ -57,3 +57,39 @@ func TestCreateProjectBindsQrRelay(t *testing.T) {
 		t.Fatal("operator must not bind another operator's QR relay")
 	}
 }
+
+func TestCreateProjectPortValidation(t *testing.T) {
+	db := newTestDB(t)
+	owner := mustCreate(t, db, &models.User{Username: "port-owner", Password: "x", Role: models.UserRoleOperator})
+	page := mustCreate(t, db, &models.PhishingPage{
+		Name:      "port-page",
+		URL:       "https://example.com/login",
+		Html:      `<form action="{{SUBMIT_URL}}"><input name="username"><input type="password" name="password"></form>`,
+		CreatedBy: owner.ID,
+	})
+
+	res := Execute(operatorExec(*owner), "create_project", fmt.Sprintf(
+		`{"name":"custom-port-demo","phishing_page_id":%d,"run_mode":"local","port":9090}`,
+		page.ID,
+	))
+	if !res.OK {
+		t.Fatalf("create_project with port 9090 failed: %+v", res)
+	}
+	var project models.Project
+	if err := db.Where("name = ?", "custom-port-demo").First(&project).Error; err != nil {
+		t.Fatal(err)
+	}
+	if project.Port != 9090 {
+		t.Fatalf("project port = %d, want 9090", project.Port)
+	}
+
+	for _, badPort := range []int{0, 6000, 65536} {
+		res = Execute(operatorExec(*owner), "create_project", fmt.Sprintf(
+			`{"name":"bad-port-%d","phishing_page_id":%d,"run_mode":"local","port":%d}`,
+			badPort, page.ID, badPort,
+		))
+		if res.OK {
+			t.Fatalf("port %d should be rejected", badPort)
+		}
+	}
+}

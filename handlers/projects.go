@@ -658,11 +658,18 @@ func CreateProject(c *gin.Context) {
 	}
 
 	// Parse port
-	portStr := c.PostForm("port")
+	portStr := strings.TrimSpace(c.PostForm("port"))
 	if portStr != "" {
-		if port, err := strconv.ParseUint(portStr, 10, 32); err == nil {
-			project.Port = uint(port)
+		port, err := strconv.ParseUint(portStr, 10, 32)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "port must be between 1 and 65535"})
+			return
 		}
+		if err := platform.ValidatePublicPort(uint(port)); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		project.Port = uint(port)
 	}
 
 	// Handle robots array
@@ -849,11 +856,15 @@ func UpdateProject(c *gin.Context) {
 			return
 		}
 
-		portStr := c.PostForm("port")
+		portStr := strings.TrimSpace(c.PostForm("port"))
 		if portStr != "" {
 			port, err := strconv.ParseUint(portStr, 10, 32)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid port"})
+				c.JSON(http.StatusBadRequest, gin.H{"error": "port must be between 1 and 65535"})
+				return
+			}
+			if err := platform.ValidatePublicPort(uint(port)); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
 			project.Port = uint(port)

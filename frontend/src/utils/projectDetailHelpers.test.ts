@@ -9,6 +9,7 @@ import {
   getBuildStatusLabel,
   normalizeRuntimeLog,
   RECORDS_POLL_INTERVAL_MS,
+  validatePublicPort,
 } from "./projectDetailHelpers";
 
 describe("buildAccessUrl", () => {
@@ -147,5 +148,29 @@ describe("records poll interval", () => {
     assert.equal(typeof RECORDS_POLL_INTERVAL_MS, "number");
     assert.ok(RECORDS_POLL_INTERVAL_MS >= 5000);
     assert.ok(RECORDS_POLL_INTERVAL_MS <= 60000);
+  });
+});
+
+describe("validatePublicPort", () => {
+  it("accepts safe ports across 1-65535", () => {
+    for (const port of ["1", "80", "443", "8080", "9090", "65535", 8443]) {
+      assert.equal(validatePublicPort(port), null, `expected ${port} to be valid`);
+    }
+  });
+
+  it("rejects empty, out-of-range, and non-numeric values", () => {
+    assert.equal(validatePublicPort(""), "required");
+    assert.equal(validatePublicPort("   "), "required");
+    assert.equal(validatePublicPort("0"), "range");
+    assert.equal(validatePublicPort("65536"), "range");
+    assert.equal(validatePublicPort("-1"), "range");
+    assert.equal(validatePublicPort("80.5"), "range");
+    assert.equal(validatePublicPort("abc"), "range");
+  });
+
+  it("rejects browser-blocked ports", () => {
+    for (const port of [6000, 6665, 6666, 6667, 6668, 6669, 10080]) {
+      assert.equal(validatePublicPort(port), "unsafe", `expected ${port} to be unsafe`);
+    }
   });
 });

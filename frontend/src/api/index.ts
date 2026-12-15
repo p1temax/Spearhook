@@ -30,6 +30,11 @@ export const api = {
   getDashboardStats() {
     return apiClient.get("/api/dashboard/");
   },
+  getEnvironmentCheck(refresh = false) {
+    return apiClient.get("/api/system/env-check/", {
+      params: refresh ? { refresh: "1" } : undefined,
+    });
+  },
   getProjects() {
     return apiClient.get("/api/projects/");
   },

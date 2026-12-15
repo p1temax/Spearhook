@@ -43,6 +43,7 @@ func init() {
 			"description":      map[string]any{"type": "string"},
 			"frontend_route":   map[string]any{"type": "string", "description": "Default /"},
 			"run_mode":         map[string]any{"type": "string", "enum": []string{"docker", "local"}, "description": "Default docker"},
+			"port":             map[string]any{"type": "integer", "description": "Optional public service port (1-65535, default 8080)"},
 		}, []string{"name", "phishing_page_id"}),
 		"",
 		toolCreateProject,
@@ -211,6 +212,18 @@ func toolCreateProject(ec ExecContext, args map[string]any) Result {
 		return Result{OK: false, Error: err.Error()}
 	}
 
+	port := uint(8080)
+	if v, ok := args["port"]; ok {
+		parsedPort, ok := jsonInt(v)
+		if !ok || parsedPort <= 0 || parsedPort > 65535 {
+			return Result{OK: false, Error: "port must be between 1 and 65535"}
+		}
+		if err := platform.ValidatePublicPort(uint(parsedPort)); err != nil {
+			return Result{OK: false, Error: err.Error()}
+		}
+		port = uint(parsedPort)
+	}
+
 	var qrRelayID *uint
 	if relayID := jsonUintPtr(args["qr_relay_id"]); relayID != nil {
 		var relay models.QrRelay
@@ -241,7 +254,7 @@ func toolCreateProject(ec ExecContext, args map[string]any) Result {
 		FrontendRoute:      platform.NormalizeRoutePath(frontendRoute, "/"),
 		ContainerRoute:     platform.NormalizeRoutePath("", "/api/submit"),
 		HtmlFilePath:       filePath,
-		Port:               8080,
+		Port:               port,
 		QrRelayID:          qrRelayID,
 		ContainerStatus:    models.ContainerStatusStopped,
 		BuildStatus:        models.BuildStatusPending,

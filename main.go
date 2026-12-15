@@ -346,6 +346,7 @@ func main() {
 		both(protected, http.MethodDelete, "/phishing-pages/:id/", handlers.DeletePhishingPage)
 
 		both(protected, http.MethodGet, "/dashboard/", handlers.GetStatistics)
+		both(protected, http.MethodGet, "/system/env-check/", handlers.GetEnvironmentCheck)
 
 		adminOnly := protected.Group("/")
 		adminOnly.Use(middleware.RequireAdmin())

@@ -35,6 +35,39 @@ export const BUILD_STATUS_LABELS: Record<string, string> = {
 /** Default credentials/records poll interval (ms). */
 export const RECORDS_POLL_INTERVAL_MS = 30000;
 
+/** Public service port boundaries (aligned with backend platform/ports.go). */
+export const MIN_PUBLIC_PORT = 1;
+export const MAX_PUBLIC_PORT = 65535;
+export const DEFAULT_PUBLIC_PORT = 8080;
+
+/** Ports blocked by browsers (ERR_UNSAFE_PORT); mirrors platform/ports.go. */
+export const BROWSER_BLOCKED_PORTS: ReadonlySet<number> = new Set([
+  6000,
+  6665,
+  6666,
+  6667,
+  6668,
+  6669,
+  10080,
+]);
+
+export type PublicPortError = "required" | "range" | "unsafe";
+
+/** Validate a user-supplied project port using the same rules as the backend. */
+export function validatePublicPort(raw: string | number): PublicPortError | null {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "required";
+  if (!/^\d+$/.test(trimmed)) return "range";
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < MIN_PUBLIC_PORT || port > MAX_PUBLIC_PORT) {
+    return "range";
+  }
+  if (BROWSER_BLOCKED_PORTS.has(port)) {
+    return "unsafe";
+  }
+  return null;
+}
+
 export type ProjectDeploymentAccess = {
   runtime_url?: string;
   actual_status?: string;

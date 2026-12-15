@@ -171,3 +171,63 @@ func TestCreateProjectRequiresHTML(t *testing.T) {
 		t.Fatalf("missing html status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCreateProjectPortValidation(t *testing.T) {
+	db, owner, _ := setupProjectHTMLTest(t)
+	page := models.PhishingPage{
+		Name:      "port-test",
+		Html:      `<form action="{{SUBMIT_URL}}"><input name="username"><input type="password" name="password"></form>`,
+		CreatedBy: owner.ID,
+	}
+	if err := db.Create(&page).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/projects/", func(c *gin.Context) {
+		c.Set("user", owner)
+		CreateProject(c)
+	})
+
+	for _, tc := range []struct {
+		name     string
+		port     string
+		wantCode int
+		wantPort uint
+	}{
+		{name: "port-low", port: "80", wantCode: http.StatusCreated, wantPort: 80},
+		{name: "port-high", port: "9090", wantCode: http.StatusCreated, wantPort: 9090},
+		{name: "port-max", port: "65535", wantCode: http.StatusCreated, wantPort: 65535},
+		{name: "port-default", port: "", wantCode: http.StatusCreated, wantPort: 8080},
+		{name: "port-zero", port: "0", wantCode: http.StatusBadRequest},
+		{name: "port-over", port: "65536", wantCode: http.StatusBadRequest},
+		{name: "port-nan", port: "abc", wantCode: http.StatusBadRequest},
+		{name: "port-blocked", port: "6000", wantCode: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]string{
+				"name":             tc.name,
+				"run_mode":         "local",
+				"frontend_route":   "/",
+				"phishing_page_id": strconv.FormatUint(uint64(page.ID), 10),
+			}
+			if tc.port != "" {
+				fields["port"] = tc.port
+			}
+			rec := postCreateProject(t, router, fields)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("port=%q status=%d want=%d body=%s", tc.port, rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantCode == http.StatusCreated {
+				var proj models.Project
+				if err := db.Where("name = ?", tc.name).First(&proj).Error; err != nil {
+					t.Fatal(err)
+				}
+				if proj.Port != tc.wantPort {
+					t.Fatalf("stored port=%d want=%d", proj.Port, tc.wantPort)
+				}
+			}
+		})
+	}
+}

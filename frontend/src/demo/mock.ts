@@ -617,6 +617,24 @@ const adapters: Array<{
 }> = [
   { pattern: /^\/api\/auth\/me\/?$/, data: () => DEMO_USER },
   { pattern: /^\/api\/dashboard\/?$/, data: () => dashboard },
+  {
+    pattern: /^\/api\/system\/env-check\/?$/,
+    data: () => ({
+      checked_at: iso(0),
+      docker: {
+        ok: true,
+        summary: "Docker 27.3.1",
+        detail: "API 1.47 · linux/amd64",
+        latency_ms: 10,
+      },
+      flask: {
+        ok: true,
+        summary: "Python 3.11.9 · flask, flask_cors, requests",
+        detail: "/usr/bin/python3",
+        latency_ms: 14,
+      },
+    }),
+  },
   { pattern: /^\/api\/projects\/?$/, data: () => demoProjects },
   { pattern: /^\/api\/projects\/([^/]+)\/?$/, data: (c) => projectById(String(c.url).match(/projects\/([^/]+)/)?.[1] || "1") },
   { pattern: /^\/api\/projects\/[^/]+\/deployments\/?$/, data: () => deployments },

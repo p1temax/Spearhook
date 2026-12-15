@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -36,23 +37,139 @@ type containerHTTPSConfig struct {
 	ContainerKeyPath  string
 }
 
-// NewDockerClient creates a new Docker client
+// NewDockerClient creates a new Docker client. When DOCKER_HOST is not set, it
+// also resolves the active Docker CLI context and common user-space sockets
+// (OrbStack, Docker Desktop, Colima, Rancher Desktop).
 func NewDockerClient() (*DockerClient, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	if strings.TrimSpace(os.Getenv("DOCKER_HOST")) != "" {
+		return connectDockerClient(client.FromEnv, client.WithAPIVersionNegotiation())
+	}
+
+	candidates := resolveDockerHostCandidates()
+	var lastErr error
+	for _, host := range candidates {
+		opts := []client.Opt{client.FromEnv, client.WithAPIVersionNegotiation()}
+		if host != "" {
+			opts = append(opts, client.WithHost(host))
+		}
+		cli, err := connectDockerClient(opts...)
+		if err == nil {
+			return cli, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("failed to connect to Docker daemon")
+}
+
+func connectDockerClient(opts ...client.Opt) (*DockerClient, error) {
+	cli, err := client.NewClientWithOpts(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Docker client: %w", err)
 	}
 
-	// Test connection
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	_, err = cli.Ping(ctx)
-	if err != nil {
+	if _, err := cli.Ping(ctx); err != nil {
+		_ = cli.Close()
 		return nil, fmt.Errorf("failed to connect to Docker daemon: %w", err)
 	}
 
 	return &DockerClient{Client: cli}, nil
+}
+
+func resolveDockerHostCandidates() []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(host string) {
+		host = strings.TrimSpace(host)
+		if _, exists := seen[host]; exists {
+			return
+		}
+		seen[host] = struct{}{}
+		out = append(out, host)
+	}
+
+	home, _ := os.UserHomeDir()
+	dockerConfigDir := strings.TrimSpace(os.Getenv("DOCKER_CONFIG"))
+	if dockerConfigDir == "" && home != "" {
+		dockerConfigDir = filepath.Join(home, ".docker")
+	}
+	if ctxHost := readActiveDockerContextHost(dockerConfigDir, os.Getenv("DOCKER_CONTEXT")); ctxHost != "" {
+		add(ctxHost)
+	}
+
+	// Default SDK endpoint (e.g. unix:///var/run/docker.sock).
+	add("")
+
+	// Common user-space sockets on macOS / Linux desktop runtimes.
+	if home != "" {
+		for _, rel := range []string{
+			".orbstack/run/docker.sock",
+			".docker/run/docker.sock",
+			".colima/default/docker.sock",
+			".rd/docker.sock",
+		} {
+			sockPath := filepath.Join(home, rel)
+			if info, err := os.Stat(sockPath); err == nil && !info.IsDir() {
+				add("unix://" + sockPath)
+			}
+		}
+	}
+
+	return out
+}
+
+func readActiveDockerContextHost(dockerConfigDir, envContext string) string {
+	if dockerConfigDir == "" {
+		return ""
+	}
+	ctxName := strings.TrimSpace(envContext)
+	if ctxName == "" {
+		raw, err := os.ReadFile(filepath.Join(dockerConfigDir, "config.json"))
+		if err != nil {
+			return ""
+		}
+		var cfg struct {
+			CurrentContext string `json:"currentContext"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return ""
+		}
+		ctxName = strings.TrimSpace(cfg.CurrentContext)
+	}
+	if ctxName == "" || ctxName == "default" {
+		return ""
+	}
+
+	matches, err := filepath.Glob(filepath.Join(dockerConfigDir, "contexts", "meta", "*", "meta.json"))
+	if err != nil {
+		return ""
+	}
+	for _, path := range matches {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var meta struct {
+			Name      string `json:"Name"`
+			Endpoints struct {
+				Docker struct {
+					Host string `json:"Host"`
+				} `json:"docker"`
+			} `json:"Endpoints"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			continue
+		}
+		if meta.Name == ctxName {
+			return strings.TrimSpace(meta.Endpoints.Docker.Host)
+		}
+	}
+	return ""
 }
 
 // ImageExists reports whether an image is already available in the local Docker daemon.

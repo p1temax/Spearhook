@@ -177,6 +177,49 @@ func ensurePortAvailable(host string, port uint) error {
 	return listener.Close()
 }
 
+// PythonEnvInfo describes the detected local Python runtime for Flask mode.
+type PythonEnvInfo struct {
+	Path        string
+	Version     string
+	MissingDeps []string
+}
+
+// ProbePythonEnvironment checks for python3/python and required Flask packages.
+func ProbePythonEnvironment(ctx context.Context) (PythonEnvInfo, error) {
+	var info PythonEnvInfo
+	pythonPath, err := findPython()
+	if err != nil {
+		return info, err
+	}
+	info.Path = pythonPath
+
+	verCmd := exec.CommandContext(ctx, pythonPath, "--version")
+	if out, verErr := verCmd.CombinedOutput(); verErr == nil {
+		info.Version = strings.TrimSpace(string(out))
+	}
+
+	required := []string{"flask", "flask_cors", "requests"}
+	script := `import importlib.util, sys
+missing = [m for m in sys.argv[1:] if importlib.util.find_spec(m) is None]
+print(",".join(missing))`
+	depCmd := exec.CommandContext(ctx, pythonPath, append([]string{"-c", script}, required...)...)
+	out, depErr := depCmd.CombinedOutput()
+	if depErr != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = depErr.Error()
+		}
+		return info, fmt.Errorf("failed to inspect Python modules: %s", detail)
+	}
+	for _, mod := range strings.Split(strings.TrimSpace(string(out)), ",") {
+		mod = strings.TrimSpace(mod)
+		if mod != "" {
+			info.MissingDeps = append(info.MissingDeps, mod)
+		}
+	}
+	return info, nil
+}
+
 func IsTCPPortOpen(host string, port uint, timeout time.Duration) bool {
 	if port == 0 {
 		return false
