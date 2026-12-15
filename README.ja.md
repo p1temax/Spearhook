@@ -110,7 +110,7 @@ spearhook_v2/
   - 静的取得に加え、SPA ページはヘッドレス Chromium（`chromedp`）で自動レンダリング取得。
   - ローカル HTML アップロード（最大 30 MB）と AI によるフォーム・アセット書き換え（OpenAI 互換 / Anthropic Messages 対応、SSE 進捗通知）、ビルド時のプレースホルダー自動置換（`{{SUBMIT_URL}}`、`{{REDIRECT_URL}}`、`{{QR_RELAY_URL}}`、`{{QR_RELAY_IMG}}`）をサポート。
 - **プロジェクト管理（`/projects`）**
-  - **ローカル Docker**、**ローカル Flask**、**リモート Agent**（ノードごとに `20000–30000` から空きポートを自動割当）の 3 モードに対応。
+  - **ローカル Docker**（一覧から直接イメージビルド可能、Docker アクティブ context および OrbStack / Docker Desktop / Colima の socket を自動検出）、**ローカル Flask**、**リモート Agent**（ノードごとに `20000–30000` から空きポートを自動割当）の 3 モードに対応。`1–65535` の安全ポート指定と、プロジェクト管理画面上部の Docker / Flask 実行環境ステータス確認を備えています。
   - TLS 証明書マウント、リアルタイムログ、ヘルスチェック、追記専用暗号化イベント（`CredentialSubmissionEvent`）のアカウント／試行別集計、オフライン IP 位置情報およびメールキャンペーン帰属をサポート。
 - **メール演習＆計測（`/workbench/mail`、`/smtp-services`）**
   - 暗号化保存された SMTP プロファイルと再利用テンプレートにより、即時または予約一斉配信が可能。
@@ -447,6 +447,7 @@ JS レンダリングにはヘッドレス Chromium（`chromedp`）が必要で�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | リモート Agent 導入：systemd、Windows サービス、リバースプロキシ |
 | [docs/placeholders.ja.md](docs/placeholders.ja.md) | HTML ランディングページ・メールテンプレートのプレースホルダー一覧 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI ネイティブオーケストレーション設計（ツール・SSE・境界制御） |
+| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native の目標プロダクト像とアーキテクチャ原則 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 実現性評価とロードマップ |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Cloudflare Pages での静的デモホスティング手順 |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | ローカル QR キャプチャ送信スクリプト詳細ガイド |

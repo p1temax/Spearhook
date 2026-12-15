@@ -110,7 +110,7 @@ spearhook_v2/
   - 정적 HTML 수집 후 클라이언트 렌더링(SPA) 페이지가 감지되면 헤드리스 Chromium(`chromedp`)으로 자동 폴백합니다.
   - 로컬 HTML 업로드(최대 30 MB) 및 AI 기반 폼/정적 리소스 재작성(OpenAI 호환 / Anthropic Messages 지원, SSE 진행률 표시), 프로젝트 빌드 시 플레이스홀더 자동 치환(`{{SUBMIT_URL}}`, `{{REDIRECT_URL}}`, `{{QR_RELAY_URL}}`, `{{QR_RELAY_IMG}}`)을 지원합니다.
 - **프로젝트 관리 (`/projects`)**
-  - **로컬 Docker**, **로컬 Flask**, **원격 Agent**(노드별 `20000–30000` 포트 자동 할당)의 3가지 실행 모드를 지원합니다.
+  - **로컬 Docker**(목록에서 직접 이미지 빌드 및 활성 Docker context / OrbStack / Docker Desktop / Colima 소켓 자동 감지 지원), **로컬 Flask**, **원격 Agent**(노드별 `20000–30000` 포트 자동 할당)의 3가지 실행 모드를 지원하며, `1–65535` 안전 포트 설정과 프로젝트 관리 화면 상단의 Docker / Flask 실행 환경 상태 확인 기능을 제공합니다.
   - TLS 인증서 마운트, 실시간 로그, 헬스 체크, 추가 전용 암호화 이벤트(`CredentialSubmissionEvent`) 기반 계정/시도별 집계, 오프라인 IP 지역 조회 및 메일 캠페인 귀속을 제공합니다.
 - **메일 훈련 및 추적 (`/workbench/mail`, `/smtp-services`)**
   - 암호화 저장되는 SMTP 프로필과 재사용 가능한 템플릿으로 즉시 발송 및 예약 발송을 지원합니다.
@@ -447,6 +447,7 @@ JS 렌더링 페이지 수집에는 헤드리스 Chromium(`chromedp`)이 필요�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | 원격 Agent 배포: systemd, Windows 서비스, 리버스 프록시 |
 | [docs/placeholders.ko.md](docs/placeholders.ko.md) | HTML 랜딩 페이지 및 메일 템플릿 플레이스홀더 전체 안내 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI 네이티브 오케스트레이션 아키텍처 (도구, SSE, 가드레일) |
+| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native 목표 제품 형태 및 아키텍처 원칙 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 타당성 평가 및 로드맵 |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Cloudflare Pages 정적 데모 호스팅 가이드 |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | 로컬 QR 화면 캡처 업로더 상세 가이드 |

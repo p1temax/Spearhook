@@ -112,7 +112,7 @@ spearhook_v2/
   - Supports uploading local HTML (up to 30 MB) and AI-assisted form/asset rewriting over SSE progress events (OpenAI-compatible `chat/completions` or Anthropic `/messages`).
   - Automatic placeholder substitution during project build/deploy: `{{SUBMIT_URL}}`, `{{REDIRECT_URL}}`, `{{QR_RELAY_URL}}`, and `{{QR_RELAY_IMG}}`.
 - **Projects (`/projects`)**
-  - Three execution modes: **Local Docker**, **Local Flask**, and **Distributed Agents** (automatic per-agent port allocation in `20000–30000`).
+  - Three execution modes: **Local Docker** (with inline build action in the project list and automatic Docker context / OrbStack / Docker Desktop / Colima socket discovery), **Local Flask**, and **Distributed Agents** (automatic per-agent port allocation in `20000–30000`). Includes a header runtime readiness popover (Docker daemon & local Flask checks) and full `1–65535` safe port selection.
   - Supports custom routes, TLS certificate mounting, real-time logs, health checks, and append-only encrypted event projections (`CredentialSubmissionEvent` / `CredentialAccount` / `CredentialAttempt`) enriched with offline IP geolocation and mail-campaign attribution.
 - **Mail (`/workbench/mail`, `/smtp-services`)**
   - Reusable SMTP profiles (passwords encrypted at rest, never returned by APIs) and reusable templates with immediate or scheduled bulk delivery.
@@ -452,6 +452,7 @@ Sensitive fields are encrypted at rest with AES-GCM using `security.encryption_k
 | [docs/agent-deployment.md](docs/agent-deployment.md) | Remote agent setup: systemd, Windows service & reverse proxy |
 | [docs/placeholders.en.md](docs/placeholders.en.md) | Complete HTML landing-page & email template placeholder reference |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI-native orchestration architecture (tool registry, SSE & guardrails) |
+| [docs/ai-native-target.md](docs/ai-native-target.md) | AI-native target product vision & architecture principles |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI-native feasibility assessment & roadmap |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | Hosting the read-only static demo on Cloudflare Pages |
 | [scripts/qr-relay/README.md](scripts/qr-relay/README.md) | Local QR screen-capture uploader guide |

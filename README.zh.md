@@ -112,7 +112,7 @@ spearhook_v2/
   - 支持上传本地 HTML 文件（最高 30 MB）并调用 AI 自动改写表单提交路径、补全静态资源绝对地址（兼容 OpenAI `chat/completions` 与 Anthropic `/messages`），通过 SSE 实时汇报处理阶段。
   - 支持落地页模板占位符，在项目构建/部署时自动替换：`{{SUBMIT_URL}}`、`{{REDIRECT_URL}}`、`{{QR_RELAY_URL}}`、`{{QR_RELAY_IMG}}`。
 - **项目（`/projects`）**
-  - 支持三种运行模式：**本地 Docker**、**本地 Flask** 以及 **分布式 Agent**（控制面在 `20000–30000` 端口段为每个节点自动分配不冲突端口）。
+  - 支持三种运行模式：**本地 Docker**（列表直接触发镜像构建，自动识别 Docker 活跃 context 与 OrbStack / Docker Desktop / Colima socket）、**本地 Flask** 以及 **分布式 Agent**（控制面在 `20000–30000` 端口段为每个节点自动分配不冲突端口）；支持 `1–65535` 安全端口自定义，并在项目管理页顶部提供 Docker / Flask 运行环境状态检测。
   - 支持自定义路由、上传挂载 SSL 证书启用 HTTPS、实时日志与健康检查；提交数据以只追加加密事件表（`CredentialSubmissionEvent`）为单一事实源，自动投影为账号与尝试视图，并关联 IP 归属地与邮件活动归因。
 - **邮件（`/workbench/mail`、`/smtp-services`）**
   - 管理多套加密存储的 SMTP 发信档案（接口永不回显密码明文）与可复用邮件模板，支持立即群发与定时任务调度。
@@ -453,6 +453,7 @@ SPA 页面抓取依赖无头 Chromium（`chromedp`）。官方 Docker 镜像已�
 | [docs/agent-deployment.md](docs/agent-deployment.md) | 远程 Agent 部署：systemd、Windows 服务与反向代理配置 |
 | [docs/placeholders.zh.md](docs/placeholders.zh.md) | 落地页 HTML 与邮件模板占位符完整参考 |
 | [docs/ai-native-architecture.md](docs/ai-native-architecture.md) | AI 原生编排架构设计（工具注册、SSE 流与执行边界） |
+| [docs/ai-native-target.md](docs/ai-native-target.md) | AI Native 目标产品形态与架构原则 |
 | [docs/ai-native-assessment.md](docs/ai-native-assessment.md) | AI Native 可行性评估与演进路径 |
 | [docs/demo-hosting.md](docs/demo-hosting.md) | 只读演示站点在 Cloudflare Pages 上的托管指南 |
 | [scripts/qr-relay/README.zh.md](scripts/qr-relay/README.zh.md) | 二维码本地截屏采集端详细使用说明 |
