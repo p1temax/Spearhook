@@ -1,4 +1,26 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${POSTGRES_CONTAINER:-spearhook-postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-spearhook}
+      POSTGRES_USER: ${POSTGRES_USER:-spearhook}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-spearhook} -d ${POSTGRES_DB:-spearhook}",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   spearhook:
     image: ${SPEARHOOK_IMAGE:-spearhook:latest}
     build:
@@ -6,7 +28,7 @@ services:
       dockerfile: Dockerfile
     container_name: ${SPEARHOOK_CONTAINER:-spearhook}
     restart: unless-stopped
-    # Host network lets locally-run Flask projects bind host ports directly.
+    # Host network keeps locally-run Flask projects bound to host ports.
     network_mode: host
     volumes:
       - ./config.yaml:/app/config.yaml:ro
@@ -17,3 +39,7 @@ services:
       CHROME_PATH: /usr/bin/chromium
       DOCKER_HOST: unix:///var/run/docker.sock
       TZ: ${TZ:-Asia/Shanghai}
+      SPEARHOOK_DB_DSN: "host=127.0.0.1 port=5432 user=${POSTGRES_USER:-spearhook} password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env} dbname=${POSTGRES_DB:-spearhook} sslmode=disable"
+    depends_on:
+      postgres:
+        condition: service_healthy

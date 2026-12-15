@@ -5,10 +5,15 @@ server:
   # Gin 运行模式：debug / release / test；生产环境建议使用 release。
   gin_mode: release
 
-# 数据库配置（启动期）
+# 数据库配置（启动期；仅支持 PostgreSQL）
 database:
-  # SQLite 数据库文件路径；相对路径基于程序启动目录。
+  # 数据目录基准路径：用于 data/、访问日志和初始管理员密码文件。
   path: ./data/fishing.db
+  # PostgreSQL 连接串，必填；也可以用 SPEARHOOK_DB_DSN 环境变量覆盖。
+  dsn: "host=127.0.0.1 port=5432 user=spearhook password=replace-me dbname=spearhook sslmode=disable"
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime_seconds: 1800
 
 # 安全相关配置（初始化密钥，设置后不要随意更换）
 security:

@@ -1231,6 +1231,7 @@ func buildProjectInBackground(db *gorm.DB, projectID uint, taskID string) {
 			Webhook: robot.Webhook,
 			Type:    string(robot.RobotType),
 			Secret:  robot.Secret,
+			Locale:  robot.Locale,
 		}
 	}
 

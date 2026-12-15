@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useProjectWorkspace } from "./ProjectDetailLayout";
 
 type Deployment = { id: number; actual_status?: string };
-type Credential = { id: number };
+
 
 function colorToVariant(color: string) {
   switch (color) {
@@ -36,21 +36,24 @@ export default function ProjectOverview() {
   const { id } = useParams();
   const { t } = useI18n();
   const [deployments, setDeployments] = useState<Deployment[]>([]);
-  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [credentialCount, setCredentialCount] = useState(0);
 
   useEffect(() => {
     if (!id) return;
-    Promise.allSettled([api.getDeployments(id), api.getCredentials(id)]).then(
+    Promise.allSettled([
+      api.getDeployments(id),
+      api.getCredentialAccounts(id),
+    ]).then(
       ([d, c]) => {
         setDeployments(
           d.status === "fulfilled" && Array.isArray(d.value.data)
             ? d.value.data
             : [],
         );
-        setCredentials(
+        setCredentialCount(
           c.status === "fulfilled" && Array.isArray(c.value.data)
-            ? c.value.data
-            : [],
+            ? c.value.data.length
+            : 0,
         );
       },
     );
@@ -143,7 +146,7 @@ export default function ProjectOverview() {
           <CardTitle>{t("project.recordSummary")}</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-3xl font-semibold">{credentials.length}</div>
+          <div className="text-3xl font-semibold">{credentialCount}</div>
           <p className="mt-1 text-sm text-slate-500">
             {t("project.totalRecords")}
           </p>

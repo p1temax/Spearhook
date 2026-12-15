@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/crypto/bcrypt"
 	"spearhook/config"
 	"spearhook/models"
-	"golang.org/x/crypto/bcrypt"
 )
 
 func main() {
@@ -19,7 +19,7 @@ func main() {
 	}
 
 	dbPath := config.DatabasePath()
-	if err := config.InitializeDatabase(dbPath); err != nil {
+	if err := config.InitializeDatabaseFromConfig(); err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 

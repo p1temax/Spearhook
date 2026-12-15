@@ -10,6 +10,7 @@
 #   REMOTE_DIR=/opt/spearhook remote install directory
 #   SERVICE_NAME=spearhook    systemd unit / docker container name
 #   SSH_PASSWORD=...          password auth (otherwise SSH key/BatchMode)
+#   DB_DSN=...                required PostgreSQL DSN
 #   INSTALL_CHROMIUM=1        binary mode: install Debian chromium for SPA clone
 #   INSTALL_PYTHON=1          binary mode: install Python/Flask for local projects
 #   INSTALL_DOCKER=0          docker mode: apt install docker.io if missing
@@ -30,8 +31,8 @@ Modes:
   docker   build a Linux image (includes Chromium), load it, run a container
 
 Examples:
-  SSH_PASSWORD=... ./scripts/deploy.sh binary 203.0.113.10 root 22
-  SSH_PASSWORD=... INSTALL_DOCKER=1 ./scripts/deploy.sh docker 203.0.113.10 root 22
+  DB_DSN='host=... dbname=spearhook ...' SSH_PASSWORD=... ./scripts/deploy.sh binary 203.0.113.10 root 22
+  DB_DSN='host=... dbname=spearhook ...' SSH_PASSWORD=... INSTALL_DOCKER=1 ./scripts/deploy.sh docker 203.0.113.10 root 22
 
 See docs/deployment.md for details.
 EOF
@@ -62,6 +63,11 @@ INSTALL_DOCKER="${INSTALL_DOCKER:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 BUILD_FRONTEND="${BUILD_FRONTEND:-0}"
 DRY_RUN="${DRY_RUN:-0}"
+DB_DSN="${DB_DSN:-}"
+if [ -z "$DB_DSN" ]; then
+  echo "DB_DSN is required (PostgreSQL DSN), e.g. host=127.0.0.1 port=5432 user=spearhook password=... dbname=spearhook sslmode=disable" >&2
+  exit 2
+fi
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   echo "invalid PORT: $PORT" >&2
@@ -137,7 +143,7 @@ fi
 # ---------------------------------------------------------------------------
 ensure_remote_config() {
   log "ensuring remote config and data directory"
-  remote_script "REMOTE_DIR='$REMOTE_DIR' PORT='$PORT' PUBLIC_BASE_URL='$PUBLIC_BASE_URL'" <<'REMOTE'
+  remote_script "REMOTE_DIR='$REMOTE_DIR' PORT='$PORT' PUBLIC_BASE_URL='$PUBLIC_BASE_URL' DB_DSN='$DB_DSN'" <<'REMOTE'
 set -euo pipefail
 mkdir -p "$REMOTE_DIR/data"
 cd "$REMOTE_DIR"
@@ -157,6 +163,7 @@ server:
 
 database:
   path: ./data/fishing.db
+  dsn: "$DB_DSN"
 
 security:
   encryption_key: "$ENC"

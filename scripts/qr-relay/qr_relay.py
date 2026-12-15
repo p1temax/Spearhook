@@ -8,17 +8,26 @@ Also sends heartbeats so the console can show online/stale health.
 
 Dependencies (macOS may need: brew install zbar):
   pip install -r requirements.txt
+
+Windows: pyzbar is a ctypes wrapper, so the native DLLs must ship with the
+wheel and be loadable:
+  pip install --only-binary=:all: -r requirements.txt
+libzbar-64.dll links against msvcr120.dll from the VC++ 2013 x64 runtime
+(https://aka.ms/highdpimfc2013x64enu); the 2015-2022 redistributable does not
+provide it.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import io
+import math
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 import yaml
@@ -31,7 +40,12 @@ except ImportError as exc:
     print(f"Missing dependency: {exc}", file=sys.stderr)
     print("Run: pip install -r requirements.txt", file=sys.stderr)
     print("On macOS also: brew install zbar", file=sys.stderr)
+    print("On Windows use --only-binary=:all: (win_amd64 wheel ships the DLLs)", file=sys.stderr)
+    print("and install the VC++ 2013 x64 runtime: https://aka.ms/highdpimfc2013x64enu", file=sys.stderr)
     sys.exit(1)
+
+# mss 10 deprecates the mss.mss() factory; 9.x only ships the factory.
+_MSS = getattr(mss, "MSS", None) or mss.mss
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -49,7 +63,7 @@ def save_config(path: Path, data: dict[str, Any]) -> None:
 
 
 def grab_frame(region: dict[str, int] | None) -> Image.Image:
-    with mss.mss() as sct:
+    with _MSS() as sct:
         if region:
             monitor = {
                 "left": int(region["left"]),
@@ -80,6 +94,188 @@ def decode_qr_results(image: Image.Image) -> list[tuple[str, tuple[int, int, int
 
 def decode_payloads(image: Image.Image) -> list[str]:
     return [payload for payload, _ in decode_qr_results(image)]
+
+
+# --- QR presence / expiry detection -----------------------------------------
+#
+# pyzbar returns [] for an expired QR: login pages grey the code out and stamp
+# an "expired" overlay over it, which keeps it visually a QR but destroys
+# decodability. Without extra signal, "no QR on screen" and "QR expired" look
+# identical to the relay. We therefore look for QR finder patterns (the
+# 1:1:3:1:1 dark/light run ratio of the three corner squares), which survives
+# greying and overlays, and combine it with a staleness timer.
+
+_FINDER_RATIO_TOLERANCE = 0.7   # single module runs
+_FINDER_CENTER_TOLERANCE = 1.5  # the 3-module center run
+
+
+def _otsu_threshold(gray: Image.Image) -> int:
+    hist = gray.histogram()
+    total = sum(hist)
+    if total == 0:
+        return 128
+    sum_all = sum(i * c for i, c in enumerate(hist))
+    sum_back = 0.0
+    weight_back = 0
+    best_var = -1.0
+    best = 128
+    for t in range(256):
+        weight_back += hist[t]
+        if weight_back == 0 or weight_back == total:
+            continue
+        weight_fore = total - weight_back
+        sum_back += t * hist[t]
+        mean_back = sum_back / weight_back
+        mean_fore = (sum_all - sum_back) / weight_fore
+        var = weight_back * weight_fore * (mean_back - mean_fore) ** 2
+        if var > best_var:
+            best_var = var
+            best = t
+    # +1 because callers test `pixel < threshold`; without it a pure black/white
+    # image yields threshold 0 and no pixel ever counts as dark.
+    return min(255, best + 1)
+
+
+def _runs(values: bytes, threshold: int) -> list[tuple[int, int, bool]]:
+    """Run-length encode a scanline into (start, length, is_dark) triples."""
+    runs: list[tuple[int, int, bool]] = []
+    if not values:
+        return runs
+    dark = values[0] < threshold
+    start = 0
+    for i in range(1, len(values)):
+        cur = values[i] < threshold
+        if cur != dark:
+            runs.append((start, i - start, dark))
+            start = i
+            dark = cur
+    runs.append((start, len(values) - start, dark))
+    return runs
+
+
+def _finder_centers(runs: list[tuple[int, int, bool]]) -> Iterator[tuple[float, float]]:
+    """Yield (center_x, module_width) for 1:1:3:1:1 dark-light-dark-light-dark runs."""
+    for i in range(len(runs) - 4):
+        if not runs[i][2]:
+            continue
+        widths = [runs[i + k][1] for k in range(5)]
+        module = sum(widths) / 7.0
+        if module < 1.0:
+            continue
+        if any(abs(widths[k] / module - 1) > _FINDER_RATIO_TOLERANCE for k in (0, 1, 3, 4)):
+            continue
+        if abs(widths[2] / module - 3) > _FINDER_CENTER_TOLERANCE:
+            continue
+        center = runs[i][0] + widths[0] + widths[1] + widths[2] / 2.0
+        yield center, module
+
+
+def _finder_shape_ok(
+    pixels: bytes, width: int, height: int, cx: float, cy: float, module: float, threshold: int
+) -> bool:
+    """Check the 7x7 finder template (dark ring + 3x3 core) plus its white margin.
+
+    Text and barcode bars can produce the 1:1:3:1:1 ratio on a scanline, but
+    they do not form this square structure, which is what actually tells a QR
+    apart from other screen content.
+    """
+    origin_x = cx - 3.5 * module
+    origin_y = cy - 3.5 * module
+    matches = 0
+    samples = 0
+    for gy in range(7):
+        for gx in range(7):
+            x = int(origin_x + (gx + 0.5) * module)
+            y = int(origin_y + (gy + 0.5) * module)
+            if not (0 <= x < width and 0 <= y < height):
+                continue
+            samples += 1
+            dark = pixels[y * width + x] < threshold
+            expected_dark = gx in (0, 6) or gy in (0, 6) or (2 <= gx <= 4 and 2 <= gy <= 4)
+            if dark == expected_dark:
+                matches += 1
+    if samples < 40 or matches / samples < 0.85:
+        return False
+
+    quiet = 0
+    quiet_samples = 0
+    for k in range(-1, 8):
+        for gx, gy in ((k, -1), (k, 7), (-1, k), (7, k)):
+            x = int(origin_x + (gx + 0.5) * module)
+            y = int(origin_y + (gy + 0.5) * module)
+            if not (0 <= x < width and 0 <= y < height):
+                continue
+            quiet_samples += 1
+            if pixels[y * width + x] >= threshold:
+                quiet += 1
+    return quiet_samples > 0 and quiet / quiet_samples >= 0.7
+
+
+def qr_structure_visible(image: Image.Image, max_side: int = 1024) -> bool:
+    """True when at least two QR finder patterns are visible (decodable or not)."""
+    gray = image.convert("L")
+    if max(gray.size) > max_side:
+        scale = max_side / float(max(gray.size))
+        gray = gray.resize(
+            (max(1, int(gray.width * scale)), max(1, int(gray.height * scale))),
+            Image.BILINEAR,
+        )
+    width, height = gray.size
+    threshold = _otsu_threshold(gray)
+    pixels = gray.tobytes()
+
+    hits: list[tuple[float, float, int]] = []
+    for y in range(0, height, 4):
+        row = pixels[y * width:(y + 1) * width]
+        for center, module in _finder_centers(_runs(row, threshold)):
+            hits.append((center, module, y))
+
+    clusters: list[dict[str, Any]] = []
+    for center, module, y in sorted(hits, key=lambda hit: (hit[0], hit[2])):
+        for cluster in clusters:
+            if (
+                abs(center - cluster["x"]) <= 2.0 * cluster["module"]
+                and abs(y - cluster["y"]) <= 4.0 * cluster["module"]
+                and 0.6 <= module / cluster["module"] <= 1.7
+            ):
+                n = len(cluster["rows"])
+                cluster["x"] = (cluster["x"] * n + center) / (n + 1)
+                cluster["y"] = (cluster["y"] * n + y) / (n + 1)
+                cluster["module"] = (cluster["module"] * n + module) / (n + 1)
+                cluster["rows"].append(y)
+                break
+        else:
+            clusters.append({"x": center, "y": float(y), "module": module, "rows": [y]})
+
+    confirmed: list[tuple[float, float, float]] = []
+    for cluster in clusters:
+        rows = cluster["rows"]
+        module = cluster["module"]
+        span = max(rows) - min(rows)
+        # Only the central 3-module band of a finder pattern yields the
+        # 1:1:3:1:1 ratio, so hits span ~3 modules vertically. Anything much
+        # taller is a band of text or barcode bars.
+        if len(rows) < 2 or span < module or span > 5 * module:
+            continue
+        x = int(cluster["x"])
+        if not 0 <= x < width:
+            continue
+        column = bytes(pixels[y * width + x] for y in range(height))
+        if _finder_centers(_runs(column, threshold)) and _finder_shape_ok(
+            pixels, width, height, cluster["x"], cluster["y"], module, threshold
+        ):
+            confirmed.append((cluster["x"], cluster["y"], module))
+
+    # Two finders of the same QR sit at least 7 modules apart and share the
+    # module size; image data can produce stray single matches, so require a
+    # plausible pair rather than a majority vote.
+    for i, (x1, y1, m1) in enumerate(confirmed):
+        for x2, y2, m2 in confirmed[i + 1:]:
+            if max(m1, m2) / min(m1, m2) > 1.35:
+                continue
+            if math.hypot(x1 - x2, y1 - y2) >= 7 * min(m1, m2):
+                return True
+    return False
 
 
 def crop_qr(image: Image.Image, box: tuple[int, int, int, int], margin_ratio: float = 0.12) -> Image.Image:
@@ -133,12 +329,32 @@ def upload_frame(
         raise RuntimeError(f"upload failed HTTP {resp.status_code}: {resp.text[:300]}")
 
 
-def send_heartbeat(platform_url: str, token: str, verify_tls: bool) -> None:
+def send_heartbeat(platform_url: str, token: str, verify_tls: bool, state: str = "") -> None:
     url = platform_url.rstrip("/") + "/api/qr-relay/heartbeat/"
     headers = {"X-QR-Relay-Token": token}
-    resp = requests.post(url, headers=headers, timeout=15, verify=verify_tls)
+    data = {"state": state} if state else None
+    resp = requests.post(url, headers=headers, data=data, timeout=15, verify=verify_tls)
     if resp.status_code >= 400:
         raise RuntimeError(f"heartbeat failed HTTP {resp.status_code}: {resp.text[:300]}")
+
+
+def enable_dpi_awareness() -> None:
+    """Windows: let Tk report physical pixels, matching mss capture coordinates.
+
+    Without this, a DPI-unaware process gets virtualised coordinates (e.g. a
+    3600x2260 screen at 200% shows as 1800x1130), so the saved region is half
+    size and the relay crops the wrong area. mss sets the same awareness for
+    its own process; the picker never instantiates mss, hence this helper.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 def pick_region_gui() -> dict[str, int]:
@@ -148,6 +364,7 @@ def pick_region_gui() -> dict[str, int]:
     except ImportError as exc:
         raise RuntimeError("tkinter is required for --pick-region") from exc
 
+    enable_dpi_awareness()
     root = tk.Tk()
     root.title("Select QR capture region")
     root.attributes("-fullscreen", True)
@@ -243,6 +460,7 @@ def main() -> int:
     heartbeat_ms = int(cfg.get("heartbeat_interval_ms") or 3000)
     dedupe = bool(cfg.get("dedupe", True))
     verify_tls = bool(cfg.get("verify_tls", True))
+    expired_after_ms = int(cfg.get("expired_after_ms") or 3000)
     region = cfg.get("region")
     if region is not None and not isinstance(region, dict):
         print("region must be a mapping or omitted", file=sys.stderr)
@@ -260,16 +478,54 @@ def main() -> int:
     last_fp = ""
     last_heartbeat = 0.0
     failures = 0
+    qr_state = ""
+    qr_visible_since = 0.0
+    last_structure_check = 0.0
+    structure_visible = False
     while True:
         try:
             now = time.time()
             frame = grab_frame(region if isinstance(region, dict) else None)
             payloads = decode_qr_results(frame)
-            if not payloads:
+
+            if payloads:
+                if qr_state != "live":
+                    qr_state = "live"
+                    print("[qr-relay] qr state=live (decoded)")
+                qr_visible_since = 0.0
+            else:
+                # Expired QRs stay on screen but stop decoding; look for finder
+                # patterns at most once a second to keep the loop cheap.
+                if now - last_structure_check >= 1.0:
+                    structure_visible = qr_structure_visible(frame)
+                    last_structure_check = now
+                if structure_visible:
+                    if qr_visible_since == 0.0:
+                        qr_visible_since = now
+                else:
+                    qr_visible_since = 0.0
+                if (
+                    structure_visible
+                    and qr_visible_since
+                    and (now - qr_visible_since) * 1000 >= expired_after_ms
+                ):
+                    new_state = "expired"
+                else:
+                    new_state = "absent"
+                if new_state != qr_state:
+                    qr_state = new_state
+                    if new_state == "expired":
+                        print(
+                            "[qr-relay] qr state=expired "
+                            f"(QR visible but undecodable for {expired_after_ms // 1000}s)"
+                        )
+                    else:
+                        print("[qr-relay] qr state=absent (no QR in frame)")
+
                 if heartbeat_ms > 0 and (now - last_heartbeat) * 1000 >= heartbeat_ms:
-                    send_heartbeat(platform_url, token, verify_tls)
+                    send_heartbeat(platform_url, token, verify_tls, qr_state)
                     last_heartbeat = now
-                    print("[qr-relay] heartbeat (no QR in frame)")
+                    print(f"[qr-relay] heartbeat state={qr_state or 'unknown'}")
                 time.sleep(max(interval_ms, 100) / 1000.0)
                 continue
             payloads.sort(key=lambda item: item[1][2] * item[1][3], reverse=True)
@@ -280,7 +536,7 @@ def main() -> int:
             fp = image_fingerprint(png_bytes, payload)
             if dedupe and fp == last_fp:
                 if heartbeat_ms > 0 and (now - last_heartbeat) * 1000 >= heartbeat_ms:
-                    send_heartbeat(platform_url, token, verify_tls)
+                    send_heartbeat(platform_url, token, verify_tls, "live")
                     last_heartbeat = now
                 time.sleep(max(interval_ms, 100) / 1000.0)
                 continue

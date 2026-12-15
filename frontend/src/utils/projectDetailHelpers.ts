@@ -67,6 +67,63 @@ export type ProjectRuntimeStatusFields = {
   deployments?: ProjectDeploymentAccess[];
 };
 
+export type ProjectPrimaryActionFields = ProjectRuntimeStatusFields & {
+  run_mode?: string;
+  build_status?: string;
+  docker_image?: string;
+  agent_ids?: (number | string)[];
+};
+
+export type ProjectPrimaryAction =
+  | "manage"
+  | "stop"
+  | "building"
+  | "build"
+  | "rebuild"
+  | "start-container"
+  | "start-local";
+
+/** True when the project is (or will be) hosted on remote Agents. */
+export function isProjectAgentHosted(
+  project: Pick<ProjectPrimaryActionFields, "deployments" | "agent_ids"> = {},
+): boolean {
+  if ((project.deployments || []).length > 0) return true;
+  return (project.agent_ids || []).some(
+    (id) => String(id) !== "platform" && Number(id) > 0,
+  );
+}
+
+/**
+ * The single primary runtime action shown in the project list.
+ * Docker projects without a usable image must be built before they can start.
+ */
+export function getProjectPrimaryAction(
+  project: ProjectPrimaryActionFields = {},
+): ProjectPrimaryAction {
+  if (isProjectAgentHosted(project)) return "manage";
+
+  const runtimeStatus = getProjectRuntimeStatus(project);
+  if (
+    runtimeStatus === "running" ||
+    runtimeStatus === "starting" ||
+    runtimeStatus === "stopping"
+  ) {
+    return "stop";
+  }
+
+  if (project.run_mode === "local") return "start-local";
+
+  const buildStatus = (project.build_status || "").toLowerCase();
+  const hasImage = Boolean((project.docker_image || "").trim());
+
+  if (buildStatus === "building") return "building";
+  if (buildStatus === "failed") return "rebuild";
+  if (buildStatus === "pending" || !hasImage) return "build";
+
+  // Legacy rows may predate build_status; a usable image is enough to start.
+  return "start-container";
+}
+
 /**
  * Effective runtime status for list/detail badges.
  * Agent-hosted projects keep container_status=stopped on the control plane;

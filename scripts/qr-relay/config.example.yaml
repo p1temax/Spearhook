@@ -9,8 +9,12 @@ interval_ms: 500
 # 画面中没有新二维码时发心跳，控制台健康状态保持「在线」
 heartbeat_interval_ms: 3000
 
-# 可选截屏区域（像素）。注释掉则抓主显示器全屏。
-# 或运行：python qr_relay.py --pick-region -c config.yaml
+# 二维码还在屏幕上、但已经解码不出来（登录页「已过期」灰显）超过该时长，
+# 心跳会上报 state=expired，控制台显示「二维码已过期」。
+expired_after_ms: 3000
+
+# 可选截屏区域（物理像素）。注释掉则抓主显示器全屏。
+# 或运行：python qr_relay.py --pick-region -c config.yaml（脚本会启用 DPI 感知，存物理像素）
 # region:
 #   left: 100
 #   top: 100

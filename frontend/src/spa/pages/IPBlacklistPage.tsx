@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
-import { ShieldBan, Users } from "lucide-react";
+import { Plus, ShieldBan, Users } from "lucide-react";
 import { api } from "@/api";
 import { isAdminRole, useAuthStore } from "@/auth/auth-store";
 import { useI18n } from "@/i18n";
@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -83,6 +84,13 @@ export default function IPBlacklistPage() {
     return date.toLocaleString(dateLocale);
   };
 
+  const openCreate = () => {
+    setEditingId(null);
+    setForm({ ip_address: "", reason: "", enabled: true });
+    setFormError("");
+    setModalOpen(true);
+  };
+
   const openEdit = (record: Entry) => {
     setEditingId(record.id);
     setForm({
@@ -96,22 +104,40 @@ export default function IPBlacklistPage() {
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingId) return;
+    if (!form.ip_address.trim()) {
+      setFormError(t("ipBlacklist.ipRequired"));
+      return;
+    }
 
     setSaving(true);
     setFormError("");
     try {
-      await api.updateIPBlacklistEntry(editingId, {
-        ip_address: form.ip_address,
-        reason: form.reason.trim(),
-        enabled: form.enabled,
-      });
-      setToast(t("ipBlacklist.updateSuccess"));
+      if (editingId) {
+        await api.updateIPBlacklistEntry(editingId, {
+          ip_address: form.ip_address,
+          reason: form.reason.trim(),
+          enabled: form.enabled,
+        });
+        setToast(t("ipBlacklist.updateSuccess"));
+      } else {
+        await api.createIPBlacklistEntry({
+          ip_address: form.ip_address.trim(),
+          reason: form.reason.trim(),
+          enabled: form.enabled,
+        });
+        setToast(t("ipBlacklist.createSuccess"));
+      }
       setModalOpen(false);
       fetchEntries();
     } catch (err) {
-      const ax = err as { response?: { data?: { error?: string } } };
-      setFormError(ax.response?.data?.error || t("common.operationFailed"));
+      const ax = err as {
+        response?: { data?: { error?: string; ip?: string } };
+      };
+      const data = ax.response?.data;
+      const message =
+        data?.error ||
+        (data?.ip ? `${t("common.operationFailed")} (${data.ip})` : "");
+      setFormError(message || t("common.operationFailed"));
     } finally {
       setSaving(false);
     }
@@ -145,7 +171,13 @@ export default function IPBlacklistPage() {
           <h1 className="text-xl font-semibold">{t("nav.ipBlacklist")}</h1>
           <p className="text-sm text-slate-500">{t("ipBlacklist.subtitle")}</p>
         </div>
-        <RefreshButton onClick={fetchEntries} loading={loading} />
+        <div className="flex items-center gap-2">
+          <Button onClick={openCreate}>
+            <Plus className="h-4 w-4" />
+            {t("ipBlacklist.newEntry")}
+          </Button>
+          <RefreshButton onClick={fetchEntries} loading={loading} />
+        </div>
       </div>
 
       {error || toast ? (
@@ -248,15 +280,29 @@ export default function IPBlacklistPage() {
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4">
           <Card className="my-8 w-full max-w-lg">
             <CardHeader>
-              <CardTitle>{t("ipBlacklist.editEntry")}</CardTitle>
+              <CardTitle>
+                {t(editingId ? "ipBlacklist.editEntry" : "ipBlacklist.newEntry")}
+              </CardTitle>
             </CardHeader>
             <CardContent>
               <form className="space-y-4" onSubmit={onSubmit}>
                 <div className="space-y-2">
-                  <Label>{t("ipBlacklist.ipAddress")}</Label>
-                  <p className="rounded-md border bg-slate-50 px-3 py-2 font-mono text-sm">
-                    {form.ip_address || "-"}
-                  </p>
+                  <Label htmlFor="ip_address">{t("ipBlacklist.ipAddress")}</Label>
+                  {editingId ? (
+                    <p className="rounded-md border bg-slate-50 px-3 py-2 font-mono text-sm">
+                      {form.ip_address || "-"}
+                    </p>
+                  ) : (
+                    <Input
+                      id="ip_address"
+                      value={form.ip_address}
+                      onChange={(e) =>
+                        setForm({ ...form, ip_address: e.target.value })
+                      }
+                      placeholder={t("ipBlacklist.ipPlaceholder")}
+                      className="font-mono"
+                    />
+                  )}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="reason">{t("ipBlacklist.reason")}</Label>

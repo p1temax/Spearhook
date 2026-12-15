@@ -1,12 +1,18 @@
 #!/bin/bash
 
-# 重置卡住的构建状态
-cd "$(dirname "$0")/.." || exit 1
+# Reset stuck build states in the PostgreSQL control-plane database.
+set -euo pipefail
 
-echo "正在重置卡住的构建状态..."
+if [ -z "${DATABASE_URL:-}" ]; then
+  echo "DATABASE_URL is required (PostgreSQL DSN)" >&2
+  exit 2
+fi
+if ! command -v psql >/dev/null 2>&1; then
+  echo "psql is required" >&2
+  exit 2
+fi
 
-sqlite3 data/fishing.db "UPDATE projects SET build_status='pending', task_id='', docker_image='' WHERE build_status='building';"
-
-echo "✅ 已重置所有卡住的构建状态"
-echo ""
-echo "现在可以重新尝试构建项目了。"
+echo "Resetting stuck build statuses..."
+psql "$DATABASE_URL" -c \
+  "UPDATE projects SET build_status='pending', task_id='', docker_image='' WHERE build_status='building';"
+echo "Done."

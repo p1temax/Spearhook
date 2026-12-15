@@ -39,6 +39,7 @@
 ### 3.1 二进制 + systemd
 
 ```bash
+DB_DSN='host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable' \
 SSH_PASSWORD='***' ./scripts/deploy.sh binary 203.0.113.10 root 22
 ```
 
@@ -59,6 +60,7 @@ PORT=8001 \
 REMOTE_DIR=/opt/spearhook \
 SERVICE_NAME=spearhook \
 PUBLIC_BASE_URL=http://203.0.113.10:8001 \
+DB_DSN='host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable' \
 SSH_PASSWORD='***' \
 ./scripts/deploy.sh binary 203.0.113.10 root 22
 ```
@@ -66,12 +68,14 @@ SSH_PASSWORD='***' \
 ### 3.2 Docker
 
 ```bash
+DB_DSN='host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable' \
 SSH_PASSWORD='***' ./scripts/deploy.sh docker 203.0.113.10 root 22
 ```
 
 首次在目标机安装 Docker：
 
 ```bash
+DB_DSN='host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable' \
 SSH_PASSWORD='***' INSTALL_DOCKER=1 \
   ./scripts/deploy.sh docker 203.0.113.10 root 22
 ```
@@ -97,15 +101,17 @@ IMAGE=spearhook:latest SERVICE_NAME=spearhook
 仓库根目录已提供 [docker-compose.yml](../docker-compose.yml)：
 
 ```bash
-cp config.yaml.example config.yaml   # 修改 server.port 与 public_base_url
+cp config.yaml.example config.yaml   # 修改 server.port、public_base_url、database.dsn
 mkdir -p data
+export POSTGRES_PASSWORD='change-me'
 docker compose up -d --build
 ```
 
+- PostgreSQL：`postgres:16-alpine`，数据在 `./data/postgres`
 - 数据：`./data:/app/data`
 - 配置：`./config.yaml:/app/config.yaml:ro`
 - 网络：`network_mode: host`，应用端口以 `config.yaml` 的 `server.port` 为准；不通过 compose 映射端口
-- 环境：`CHROME_PATH=/usr/bin/chromium`、`DOCKER_HOST=unix:///var/run/docker.sock`
+- 环境：`SPEARHOOK_DB_DSN`、`CHROME_PATH=/usr/bin/chromium`、`DOCKER_HOST=unix:///var/run/docker.sock`
 - 运行时：镜像已包含 Chromium、Python/Flask，可运行 SPA 克隆、本地 Flask 项目
 - 宿主机 Docker socket 让项目容器在宿主机上运行；容器内不再需要 Docker CLI
 - Docker socket：挂载 `/var/run/docker.sock` 后，容器可创建宿主机上的项目容器（等同 root 权限，生产需评估）
@@ -122,7 +128,8 @@ server:
   port: 8000
   gin_mode: release
 database:
-  path: ./data/fishing.db
+  path: ./data/fishing.db   # data/、访问日志和初始密码文件的基准目录
+  dsn: "host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable"
 security:
   encryption_key: "<random>"
   jwt_secret: "<random>"
@@ -145,6 +152,105 @@ mail_tracking:
 - `public_base_url` 用于 QR 公开地址、邮件追踪、占位符替换；换域名后要同步修改并重启/重建项目。
 - 生成配置默认关闭平台 Basic Auth。对外生产建议开启，并配合反向代理/访问控制。
 - 管理员初始密码在 `data/admin_password.txt`，登录后修改密码并删除该文件。
+
+### 5.1 PostgreSQL
+
+本版本运行环境**只支持 PostgreSQL**；SQLite 仅保留为一次性迁移来源和测试依赖。
+
+配置：
+
+```yaml
+database:
+  dsn: "host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable"
+  path: ./data/fishing.db   # data/、访问日志和初始密码文件的基准目录
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime_seconds: 1800
+```
+
+或使用环境变量覆盖 DSN：
+
+```bash
+SPEARHOOK_DB_DSN='host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable'
+```
+
+Docker 方式：
+
+```bash
+export POSTGRES_PASSWORD='change-me'
+docker compose up -d
+```
+
+从 SQLite 迁移到 PostgreSQL：
+
+```bash
+# 1. 停服务并备份 SQLite
+systemctl stop spearhook
+cp data/fishing.db data/fishing.db.bak-$(date +%F-%H%M%S)
+
+# 2. 准备空 PostgreSQL 数据库
+#    不要先启动新版本写入数据
+
+# 3. 复制数据（保留 ID、加密后的密码/密钥原样复制）
+go run ./cmd/migrate-db \
+  -sqlite ./data/fishing.db \
+  -postgres "host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable"
+
+# Docker 镜像内也包含迁移工具：
+# docker run --rm -v "$PWD/data:/app/data" spearhook:latest \
+#   /app/migrate-db -sqlite /app/data/fishing.db \
+#   -postgres "host=127.0.0.1 port=5432 user=spearhook password=*** dbname=spearhook sslmode=disable"
+
+# 4. 更新 config.yaml 的 database.dsn
+# 5. 启动并检查
+systemctl start spearhook
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/readyz
+```
+
+注意事项：
+
+- 迁移工具要求目标库为空；不要覆盖已有 PostgreSQL 数据。
+- 必须保持 `security.encryption_key` 不变，否则迁移后的密码/密钥无法解密。
+- 迁移前备份 SQLite；迁移后保留旧库直到验证完成。
+- 迁移工具会复制 `robot_projects` 关联表并修正 PostgreSQL 自增序列。
+- 之后不要再让旧 SQLite 实例和新 PostgreSQL 实例同时对外服务。
+
+### 5.2 正式环境命名规范
+
+`preview` 只用于本地临时预览，**正式环境禁止使用 `preview` 命名**。
+
+生产环境统一使用：
+
+| 项 | 命名 |
+|---|---|
+| Compose 项目 | `spearhook` |
+| 应用容器 | `spearhook` |
+| PostgreSQL 容器 | `spearhook-postgres` |
+| 安装目录 | `/opt/spearhook` |
+| 配置文件 | `/opt/spearhook/config.yaml` |
+| 数据目录 | `/opt/spearhook/data` |
+| PostgreSQL 数据 | `/opt/spearhook/data/postgres` |
+| 应用端口 | `8000` |
+| PostgreSQL 端口 | `5432`，仅本机/内网监听 |
+
+生产启动示例：
+
+```bash
+cd /opt/spearhook
+COMPOSE_PROJECT_NAME=spearhook \
+POSTGRES_PASSWORD='***' \
+docker compose up -d --build
+```
+
+不要使用：
+
+```text
+spearhook-preview
+spearhook-preview-pg
+/tmp/spearhook-preview
+-p spearhook-preview
+```
 
 ## 6. 无头浏览器与 QR 克隆
 
@@ -200,25 +306,129 @@ http://203.0.113.10:8000/
 ### binary
 
 ```bash
-# 备份
-tar -czf /root/spearhook-backup-$(date +%F).tar.gz -C /opt/spearhook config.yaml data
+# 备份配置、data/ 和 PostgreSQL
+tar -czf /root/spearhook-data-$(date +%F).tar.gz -C /opt/spearhook config.yaml data
+pg_dump "$DATABASE_URL" > /root/spearhook-db-$(date +%F).sql
 
 # 升级（保留 config/data）
-SSH_PASSWORD='***' ./scripts/deploy.sh binary 203.0.113.10 root 22
+DB_DSN="$DATABASE_URL" SSH_PASSWORD='***' ./scripts/deploy.sh binary 203.0.113.10 root 22
 ```
 
 脚本会替换二进制并重启 systemd；已有 `config.yaml` 和 `data/` 不覆盖。
 
-回滚：保留旧二进制并替换回去，或恢复备份目录后重启。
+回滚：保留旧二进制并替换回去，必要时恢复 PostgreSQL dump 后重启。
 
 ### docker
 
 ```bash
-tar -czf /root/spearhook-backup-$(date +%F).tar.gz -C /opt/spearhook config.yaml data
-SSH_PASSWORD='***' ./scripts/deploy.sh docker 203.0.113.10 root 22
+pg_dump "$DATABASE_URL" > /root/spearhook-db-$(date +%F).sql
+tar -czf /root/spearhook-data-$(date +%F).tar.gz -C /opt/spearhook config.yaml data
+DB_DSN="$DATABASE_URL" SSH_PASSWORD='***' ./scripts/deploy.sh docker 203.0.113.10 root 22
 ```
 
-数据在宿主机 `data/`，升级镜像不影响数据。回滚使用旧镜像标签重新 `docker run`。
+控制面数据库在 PostgreSQL 卷 `data/postgres`，升级镜像不影响数据。回滚使用旧镜像标签重新 `docker run`，必要时恢复 dump。
+
+### 8.1 版本化发布目录（binary）
+
+生产建议使用版本目录 + 稳定 symlink，而不是直接覆盖运行中的文件：
+
+```text
+/opt/spearhook/
+├── releases/
+│   ├── 2026-11-23-1/spearhook
+│   └── 2026-11-22-1/spearhook
+├── current -> releases/2026-11-23-1
+├── config.yaml
+└── data/
+```
+
+systemd 的 `ExecStart` 指向 `/opt/spearhook/current/spearhook`。升级时：
+
+```bash
+# 1. 备份
+pg_dump "$DATABASE_URL" > data/postgres-backup-$(date +%F-%H%M%S).sql
+cp config.yaml config.yaml.bak-$(date +%F-%H%M%S)
+
+# 2. 上传新版本到 releases/<version>/
+chmod +x releases/<version>/spearhook
+
+# 3. 切换 symlink
+ln -sfn releases/<version> current
+systemctl restart spearhook
+```
+
+回滚：
+
+```bash
+ln -sfn releases/<previous> current
+systemctl restart spearhook
+# 如迁移不兼容，再从 PostgreSQL dump 恢复
+```
+
+### 8.2 健康检查与优雅停机
+
+服务提供：
+
+```text
+GET /healthz   进程存活
+GET /readyz    数据库可用
+```
+
+systemd 建议：
+
+```ini
+[Service]
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+```
+
+升级前检查：
+
+```bash
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/readyz
+```
+
+升级后确认：
+
+- `/readyz` 返回 `ready`
+- systemd 状态为 `active (running)`
+- 管理员可登录
+- Agent 在线
+- 最近凭据事件可以在项目记录中看到
+
+### 8.3 零停机升级前置
+
+当前版本已经使用 PostgreSQL、支持优雅退出和健康检查，但**仍不是零停机升级**：
+
+- `models.AutoMigrate` 仍在启动时执行，迁移与应用启动耦合。
+- 邮件发送、Docker 构建等后台任务仍在 Web 进程内。
+- 还没有 socket activation/双实例流量切换。
+
+真正零停机需要以下改造完成后再使用双实例/滚动发布：
+
+1. 版本化迁移（expand/contract），迁移从实例启动中拆出。
+2. 后台任务外置到 worker/outbox。
+3. systemd socket activation、`SO_REUSEPORT` 或反向代理双上游。
+4. 代理 healthy 检查通过后再摘除旧实例。
+5. Agent/项目容器 API 保持 N-1 版本兼容。
+
+在上述改造完成前，请使用“备份 → 迁移 → 替换 → 重启 → 健康检查”的短停机升级流程。
+
+### 8.4 本版本数据与配置注意事项
+
+升级到包含账号提交事件与推送语言字段的版本时：
+
+- 首次启动会自动创建 `credential_submission_events`、`credential_accounts`、`credential_attempts`，并把旧 `credentials` 回填为事件；启动前务必备份 PostgreSQL（`pg_dump`）。
+- 旧凭据表保留用于兼容；项目记录页改为账号视图，历史数据回填后仍可查看。
+- 机器人新增 `locale` 字段；修改推送语言后，需要重新构建/重启对应项目才会更新已部署的 Webhook 文案。
+- IP 黑名单现在拒绝私网/保留地址和 CIDR 交集；已有的私网条目可以查看/删除，但重新启用会被拒绝。
+- 验证健康检查：
+  ```bash
+  curl -fsS http://127.0.0.1:8000/healthz
+  curl -fsS http://127.0.0.1:8000/readyz
+  ```
 
 ## 9. 常见问题
 

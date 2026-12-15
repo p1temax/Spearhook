@@ -15,9 +15,18 @@ func TestGenerateRobotConfigsCleansAndQuotesWebhook(t *testing.T) {
 		},
 	})
 
-	want := `[{"id": 7, "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=00000000-0000-4000-8000-000000000000", "type": "wecom", "secret": "a'b"}]`
+	want := `[{"id": 7, "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=00000000-0000-4000-8000-000000000000", "type": "wecom", "secret": "a'b", "locale": "zh-CN"}]`
 	if got != want {
 		t.Fatalf("generateRobotConfigs() = %q, want %q", got, want)
+	}
+}
+
+func TestGenerateRobotConfigsNormalizesLocale(t *testing.T) {
+	got := generateRobotConfigs([]RobotConfig{{
+		ID: 1, Type: "telegram", Webhook: "https://example.com", Locale: "ja-JP",
+	}})
+	if !strings.Contains(got, `"locale": "ja"`) {
+		t.Fatalf("generateRobotConfigs() = %q, want ja locale", got)
 	}
 }
 
@@ -27,11 +36,14 @@ func TestGenerateContainerCodeRecordsPushLogs(t *testing.T) {
 	})
 
 	for _, want := range []string{
-		`{"id": 12, "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test", "type": "wecom", "secret": ""}`,
+		`{"id": 12, "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test", "type": "wecom", "secret": "", "locale": "zh-CN"}`,
 		"@app.route('/_fp_health', methods=['GET'])",
 		"def record_push_log(",
 		"/api/robot_push_logs/",
 		"webhook_response_ok(response)",
+		"WEBHOOK_MESSAGES =",
+		"def webhook_tr(locale, key, **kwargs):",
+		"locale = robot.get('locale') or 'zh-CN'",
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("generated container code is missing %q", want)
@@ -44,11 +56,11 @@ func TestGenerateContainerCodeUsesRuntimeNewlinesInWecomMarkdown(t *testing.T) {
 		{Webhook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test", Type: "wecom"},
 	})
 
-	if strings.Contains(code, "快抄网\\\\n```") {
+	if strings.Contains(code, "\\\\n```") {
 		t.Fatalf("wecom markdown contains literal backslash-n text: %q", code)
 	}
 
-	want := "快抄网\\n```eg：用户名/密码\\n{username}/{password}\\n```\\n---\\n[点击登陆]({login_url})\\n\\n"
+	want := "content = f\"## {title}\\n```{label}\\n{username}/{password}\\n```\\n---\\n[{action}]({login_url})\\n\\n\""
 	if !strings.Contains(code, want) {
 		t.Fatalf("wecom markdown newline escapes were not generated as expected")
 	}

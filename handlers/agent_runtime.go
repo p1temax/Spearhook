@@ -356,6 +356,22 @@ func SubmitDeploymentData(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store submission"})
 		return
 	}
+	if _, err := recordCredentialSubmission(db, credentialSubmissionInput{
+		ProjectID: deployment.ProjectID, SubmissionID: payload.SubmissionID,
+		EventID: payload.EventID, Stage: payload.Stage,
+		Fields: map[string]any{
+			"username": payload.Username, "password": payload.Password,
+			"captchavalue": payload.CaptchaValue, "ip_address": sourceIP,
+			"submission_id": payload.SubmissionID, "event_id": payload.EventID,
+			"stage": payload.Stage,
+		},
+		IPAddress: sourceIP, IPLocation: credential.IPLocation,
+		UserAgent: c.Request.UserAgent(), Referer: c.Request.Referer(),
+		Source: "agent", ContentType: c.ContentType(),
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to record submission event"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "服务繁忙 请稍后再试!"})
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"spearhook/config"
 	"spearhook/models"
+	"spearhook/utils"
 )
 
 // CreateRobot creates a new robot
@@ -31,6 +32,12 @@ func CreateRobot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
+	locale, err := utils.ParseWebhookLocale(robot.Locale)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	robot.Locale = locale
 	if err := validateRobot(robot); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -101,6 +108,12 @@ func UpdateRobot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
+	locale, err := utils.ParseWebhookLocale(robot.Locale)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	robot.Locale = locale
 	if err := validateRobot(robot); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -368,12 +381,17 @@ func sendRobotTestMessage(robot models.Robot, customMessage string) robotPushRes
 
 func buildRobotTestPayload(robot models.Robot, message string) (map[string]interface{}, error) {
 	now := time.Now().Format("2006-01-02 15:04:05")
+	locale := utils.NormalizeWebhookLocale(robot.Locale)
+	title := utils.WebhookText(locale, "test.title", nil)
+	messageLabel := utils.WebhookText(locale, "test.message", nil)
+	timeLabel := utils.WebhookText(locale, "test.time", nil)
+
 	switch robot.RobotType {
 	case models.RobotTypeWecom:
 		return map[string]interface{}{
 			"msgtype": "markdown_v2",
 			"markdown_v2": map[string]interface{}{
-				"content": fmt.Sprintf("## Spearhook push channel test\n```message\n%s\n```\n---\n%s", message, now),
+				"content": fmt.Sprintf("## %s\n```%s\n%s\n```\n---\n%s", title, messageLabel, message, now),
 			},
 		}, nil
 	case models.RobotTypeFeishu:
@@ -387,7 +405,7 @@ func buildRobotTestPayload(robot models.Robot, message string) (map[string]inter
 					"template": "blue",
 					"title": map[string]interface{}{
 						"tag":     "plain_text",
-						"content": "Spearhook push channel test",
+						"content": title,
 					},
 				},
 				"elements": []map[string]interface{}{
@@ -395,14 +413,14 @@ func buildRobotTestPayload(robot models.Robot, message string) (map[string]inter
 						"tag": "div",
 						"text": map[string]interface{}{
 							"tag":     "lark_md",
-							"content": fmt.Sprintf("**Message**\n%s", message),
+							"content": fmt.Sprintf("**%s**\n%s", messageLabel, message),
 						},
 					},
 					{
 						"tag": "div",
 						"text": map[string]interface{}{
 							"tag":     "lark_md",
-							"content": fmt.Sprintf("**Time**\n%s", now),
+							"content": fmt.Sprintf("**%s**\n%s", timeLabel, now),
 						},
 					},
 				},
@@ -415,15 +433,15 @@ func buildRobotTestPayload(robot models.Robot, message string) (map[string]inter
 		}
 		return map[string]interface{}{
 			"chat_id":                  chatID,
-			"text":                     fmt.Sprintf("Spearhook push channel test\n\n%s\n\n%s", message, now),
+			"text":                     fmt.Sprintf("%s\n\n%s\n\n%s", title, message, now),
 			"disable_web_page_preview": true,
 		}, nil
 	case models.RobotTypeSlack:
 		return map[string]interface{}{
-			"text": fmt.Sprintf("Spearhook push channel test\n%s\n%s", message, now),
+			"text": fmt.Sprintf("%s\n%s\n%s", title, message, now),
 			"blocks": []map[string]interface{}{
-				{"type": "header", "text": map[string]interface{}{"type": "plain_text", "text": "Spearhook push channel test"}},
-				{"type": "section", "text": map[string]interface{}{"type": "mrkdwn", "text": fmt.Sprintf("*Message*\n%s", message)}},
+				{"type": "header", "text": map[string]interface{}{"type": "plain_text", "text": title}},
+				{"type": "section", "text": map[string]interface{}{"type": "mrkdwn", "text": fmt.Sprintf("*%s*\n%s", messageLabel, message)}},
 				{"type": "context", "elements": []map[string]interface{}{{"type": "mrkdwn", "text": now}}},
 			},
 		}, nil
@@ -431,16 +449,16 @@ func buildRobotTestPayload(robot models.Robot, message string) (map[string]inter
 		return map[string]interface{}{
 			"msgtype": "markdown",
 			"markdown": map[string]interface{}{
-				"title": "Spearhook push channel test",
-				"text":  fmt.Sprintf("### Spearhook push channel test\n\n%s\n\n---\n\n%s", message, now),
+				"title": title,
+				"text":  fmt.Sprintf("### %s\n\n%s\n\n---\n\n%s", title, message, now),
 			},
 		}, nil
 	case models.RobotTypeDiscord:
 		return map[string]interface{}{
-			"content": "Spearhook push channel test",
+			"content": title,
 			"embeds": []map[string]interface{}{
 				{
-					"title":       "Spearhook push channel test",
+					"title":       title,
 					"description": message,
 					"color":       3447003,
 					"footer":      map[string]interface{}{"text": now},

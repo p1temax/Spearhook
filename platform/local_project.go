@@ -128,6 +128,7 @@ func PrepareProjectRuntimeFiles(project *models.Project, targetDir string) (stri
 			Webhook: robot.Webhook,
 			Type:    string(robot.RobotType),
 			Secret:  robot.Secret,
+			Locale:  robot.Locale,
 		}
 	}
 

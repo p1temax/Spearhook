@@ -15,6 +15,7 @@ These files are tracked in git and linked from the root README.
 | [placeholders.ko.md](placeholders.ko.md) | KO | HTML / 메일 플레이스홀더 안내 |
 | [agent-deployment.md](agent-deployment.md) | ZH | Agent install: systemd, Windows service, reverse proxy |
 | [ai-native-assessment.md](ai-native-assessment.md) | ZH | AI Native 可行性评估与落地路径 |
+| [ai-native-target.md](ai-native-target.md) | ZH | AI Native 目标形态与架构原则 |
 | [ai-native-architecture.md](ai-native-architecture.md) | ZH | AI Native 实现架构（包结构 / 工具表 / SSE / PR 切片） |
 | [deployment.md](deployment.md) | ZH | 一键部署：Docker 镜像 / 单一二进制、配置、升级与排障 |
 | [demo-hosting.md](demo-hosting.md) | EN | Host the read-only demo on Cloudflare Pages (Git integration) |

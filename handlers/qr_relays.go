@@ -32,6 +32,7 @@ type qrRelayDTO struct {
 	ContentType    string     `json:"content_type"`
 	ImageBytes     int64      `json:"image_bytes"`
 	Payload        string     `json:"payload"`
+	QrState        string     `json:"qr_state"` // live|expired|absent
 	HasImage       bool       `json:"has_image"`
 	PublicURL      string     `json:"public_url"`
 	PublicPath     string     `json:"public_path"`
@@ -71,6 +72,16 @@ func qrRelayHealth(row models.QrRelay) string {
 	return "online"
 }
 
+// normalizeQrRelayState keeps the capture script honest: anything outside the
+// known states is ignored instead of being persisted.
+func normalizeQrRelayState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "live", "expired", "absent":
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	return ""
+}
+
 func toQrRelayDTO(row models.QrRelay, uploadToken string) qrRelayDTO {
 	path := utils.QRRelayPublicPath(row.Slug)
 	base := EffectivePublicBaseURL()
@@ -90,6 +101,7 @@ func toQrRelayDTO(row models.QrRelay, uploadToken string) qrRelayDTO {
 		ContentType:    row.ContentType,
 		ImageBytes:     row.ImageBytes,
 		Payload:        row.Payload,
+		QrState:        row.QrState,
 		HasImage:       strings.TrimSpace(row.ImagePath) != "",
 		PublicURL:      publicURL,
 		PublicPath:     path,
@@ -369,6 +381,7 @@ func UploadQrRelayFrame(c *gin.Context) {
 		"image_bytes":    int64(len(data)),
 		"payload":        payload,
 		"payload_hash":   payloadHash,
+		"qr_state":       "live",
 		"last_upload_at": now,
 		"last_seen_at":   now,
 		"upload_count":   gorm.Expr("upload_count + 1"),
@@ -513,10 +526,14 @@ func HeartbeatQrRelay(c *gin.Context) {
 		return
 	}
 	now := time.Now()
-	_ = db.Model(&row).Updates(map[string]any{
+	updates := map[string]any{
 		"last_seen_at": now,
 		"updated_at":   now,
-	}).Error
+	}
+	if state := normalizeQrRelayState(c.PostForm("state")); state != "" {
+		updates["qr_state"] = state
+	}
+	_ = db.Model(&row).Updates(updates).Error
 	c.JSON(http.StatusOK, gin.H{"ok": true, "at": now.UTC().Format(time.RFC3339)})
 }
 

@@ -7,9 +7,10 @@ import { ShieldBan } from "lucide-react";
 import { api } from "@/api";
 import { useI18n } from "@/i18n";
 import { RECORDS_POLL_INTERVAL_MS } from "@/utils/projectDetailHelpers";
+import { isIPBlacklisted, type IPBlacklistEntry } from "@/utils/ipBlacklist";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   AlertDialog,
@@ -23,18 +24,44 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useProjectWorkspace } from "./ProjectDetailLayout";
 
-type CredentialRow = {
+type CredentialEvent = {
   id: number;
-  created_at?: string;
-  ip_address?: string;
-  ip_location?: string;
+  event_id?: string;
+  submission_id?: string;
+  stage?: string;
   username?: string;
   password?: string;
   captchavalue?: string;
-  [key: string]: unknown;
+  ip_address?: string;
+  ip_location?: string;
+  source?: string;
+  created_at?: string;
 };
 
-type BlacklistEntry = {
+type CredentialAccount = {
+  id: number;
+  username?: string;
+  username_key?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
+  event_count?: number;
+  attempt_count?: number;
+  latest_ip?: string;
+  latest_event?: CredentialEvent;
+};
+
+type CredentialAttempt = {
+  id: number;
+  submission_id?: string;
+  started_at?: string;
+  last_event_at?: string;
+  status?: string;
+  ip_address?: string;
+};
+
+type HistoryAttempt = CredentialAttempt & { events: CredentialEvent[] };
+
+type BlacklistEntry = IPBlacklistEntry & {
   id: number;
   ip_address: string;
 };
@@ -43,28 +70,30 @@ export default function ProjectRecords() {
   const { project } = useProjectWorkspace();
   const { id } = useParams();
   const { t, dateLocale } = useI18n();
-  const [rows, setRows] = useState<CredentialRow[]>([]);
+  const [accounts, setAccounts] = useState<CredentialAccount[]>([]);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
-  const [blacklistedIps, setBlacklistedIps] = useState<Set<string>>(new Set());
+  const [blacklistEntries, setBlacklistEntries] = useState<BlacklistEntry[]>([]);
   const [pendingIp, setPendingIp] = useState<{
     ip: string;
-    recordId: number;
+    accountId: number;
   } | null>(null);
   const [blocking, setBlocking] = useState(false);
+
+  const [historyAccount, setHistoryAccount] = useState<CredentialAccount | null>(
+    null,
+  );
+  const [historyAttempts, setHistoryAttempts] = useState<HistoryAttempt[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const loadBlacklist = useCallback(async () => {
     try {
       const { data } = await api.getIPBlacklist();
       const entries = Array.isArray(data) ? (data as BlacklistEntry[]) : [];
-      setBlacklistedIps(
-        new Set(
-          entries
-            .map((e) => String(e.ip_address || "").trim())
-            .filter(Boolean),
-        ),
+      setBlacklistEntries(
+        entries.filter((entry) => String(entry.ip_address || "").trim()),
       );
     } catch {
       /* non-fatal for records view */
@@ -75,8 +104,8 @@ export default function ProjectRecords() {
     if (!id) return;
     setLoading(true);
     try {
-      const { data } = await api.getCredentials(id);
-      setRows(Array.isArray(data) ? data : []);
+      const { data } = await api.getCredentialAccounts(id);
+      setAccounts(Array.isArray(data) ? data : []);
       setError("");
     } catch {
       setError(t("project.credentialsFetchFailed"));
@@ -100,17 +129,26 @@ export default function ProjectRecords() {
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((row) =>
-      Object.values(row).some((v) =>
-        String(v ?? "")
+    if (!q) return accounts;
+    return accounts.filter((account) => {
+      const values = [
+        account.username,
+        account.latest_ip,
+        account.latest_event?.ip_address,
+        account.latest_event?.ip_location,
+        account.latest_event?.password,
+        account.latest_event?.captchavalue,
+      ];
+      return values.some((value) =>
+        String(value ?? "")
           .toLowerCase()
           .includes(q),
-      ),
-    );
-  }, [rows, keyword]);
+      );
+    });
+  }, [accounts, keyword]);
 
-  const format = (v?: string) => (v ? new Date(v).toLocaleString(dateLocale) : "-");
+  const format = (v?: string) =>
+    v ? new Date(v).toLocaleString(dateLocale) : "-";
 
   const exportCsv = () => {
     if (!filtered.length) {
@@ -119,35 +157,48 @@ export default function ProjectRecords() {
     }
     const escape = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const content = [
-      ["Time", "IP", "Location", "Username", "Password", "Captcha"],
-      ...filtered.map((r) => [
-        format(r.created_at),
-        r.ip_address,
-        r.ip_location,
-        r.username,
-        r.password,
-        r.captchavalue,
+      [
+        "Account",
+        "Attempts",
+        "Submissions",
+        "First Seen",
+        "Last Seen",
+        "Latest IP",
+        "Latest Password",
+        "Latest Captcha",
+      ],
+      ...filtered.map((account) => [
+        account.username,
+        account.attempt_count ?? 0,
+        account.event_count ?? 0,
+        format(account.first_seen_at),
+        format(account.last_seen_at),
+        account.latest_event?.ip_address || account.latest_ip,
+        account.latest_event?.password,
+        account.latest_event?.captchavalue,
       ]),
     ]
-      .map((r) => r.map(escape).join(","))
+      .map((row) => row.map(escape).join(","))
       .join("\n");
     const url = URL.createObjectURL(
       new Blob(["\ufeff", content], { type: "text/csv;charset=utf-8" }),
     );
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${project.name || "project"}-records.csv`;
+    a.download = `${project.name || "project"}-accounts.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const requestBlacklist = (row: CredentialRow) => {
-    const ip = String(row.ip_address || "").trim();
+  const requestBlacklist = (account: CredentialAccount) => {
+    const ip = String(
+      account.latest_event?.ip_address || account.latest_ip || "",
+    ).trim();
     if (!ip) {
       setError(t("project.noIpToBlacklist"));
       return;
     }
-    setPendingIp({ ip, recordId: row.id });
+    setPendingIp({ ip, accountId: account.id });
   };
 
   const confirmBlacklist = async () => {
@@ -157,11 +208,10 @@ export default function ProjectRecords() {
     try {
       await api.createIPBlacklistEntry({
         ip_address: pendingIp.ip,
-        credential_id: pendingIp.recordId,
-        reason: t("project.addToBlacklistReason", { id: pendingIp.recordId }),
+        reason: t("project.addToBlacklistReason", { id: pendingIp.accountId }),
         enabled: true,
       });
-      setBlacklistedIps((prev) => new Set(prev).add(pendingIp.ip));
+      await loadBlacklist();
       setToast(t("project.addToBlacklistSuccess"));
       setPendingIp(null);
     } catch (err) {
@@ -170,6 +220,36 @@ export default function ProjectRecords() {
       setPendingIp(null);
     } finally {
       setBlocking(false);
+    }
+  };
+
+  const openHistory = async (account: CredentialAccount) => {
+    setHistoryAccount(account);
+    setHistoryAttempts([]);
+    setHistoryLoading(true);
+    try {
+      const { data } = await api.getCredentialAccountAttempts(account.id);
+      const attempts = Array.isArray(data) ? (data as CredentialAttempt[]) : [];
+      const withEvents = await Promise.all(
+        attempts.map(async (attempt) => {
+          try {
+            const events = await api.getCredentialAttemptEvents(attempt.id);
+            return {
+              ...attempt,
+              events: Array.isArray(events.data)
+                ? (events.data as CredentialEvent[])
+                : [],
+            };
+          } catch {
+            return { ...attempt, events: [] as CredentialEvent[] };
+          }
+        }),
+      );
+      setHistoryAttempts(withEvents);
+    } catch {
+      setError(t("project.credentialsFetchFailed"));
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -215,17 +295,20 @@ export default function ProjectRecords() {
 
       <Card>
         <CardContent className="overflow-x-auto p-0">
-          <table className="w-full min-w-[920px] text-left text-sm">
+          <table className="w-full min-w-[980px] text-left text-sm">
             <thead className="border-b bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-4 py-3 font-medium">{t("project.tableTime")}</th>
-                <th className="px-4 py-3 font-medium">IP</th>
-                <th className="px-4 py-3 font-medium">
-                  {t("project.tableLocation")}
-                </th>
                 <th className="px-4 py-3 font-medium">
                   {t("project.tableUsername")}
                 </th>
+                <th className="px-4 py-3 font-medium">
+                  {t("project.tableAttempts")}
+                </th>
+                <th className="px-4 py-3 font-medium">
+                  {t("project.tableEvents")}
+                </th>
+                <th className="px-4 py-3 font-medium">{t("project.tableTime")}</th>
+                <th className="px-4 py-3 font-medium">IP</th>
                 <th className="px-4 py-3 font-medium">
                   {t("project.tablePassword")}
                 </th>
@@ -238,13 +321,13 @@ export default function ProjectRecords() {
             <tbody>
               {loading && filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     …
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     {t("project.credentialsEmpty")}
                   </td>
                 </tr>
@@ -252,47 +335,62 @@ export default function ProjectRecords() {
                 [...filtered]
                   .sort(
                     (a, b) =>
-                      new Date(b.created_at || 0).getTime() -
-                      new Date(a.created_at || 0).getTime(),
+                      new Date(b.last_seen_at || 0).getTime() -
+                      new Date(a.last_seen_at || 0).getTime(),
                   )
-                  .map((row) => {
-                    const ip = String(row.ip_address || "").trim();
-                    const already = ip ? blacklistedIps.has(ip) : false;
+                  .map((account) => {
+                    const ip = String(
+                      account.latest_event?.ip_address || account.latest_ip || "",
+                    ).trim();
+                    const already = ip
+                      ? isIPBlacklisted(ip, blacklistEntries)
+                      : false;
                     return (
-                      <tr key={row.id} className="border-b last:border-0">
+                      <tr key={account.id} className="border-b last:border-0">
+                        <td className="px-4 py-3 font-mono text-xs">
+                          {account.username || "-"}
+                        </td>
+                        <td className="px-4 py-3">{account.attempt_count ?? 0}</td>
+                        <td className="px-4 py-3">{account.event_count ?? 0}</td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          {format(row.created_at)}
+                          {format(account.last_seen_at)}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">
                           {ip || "-"}
                         </td>
-                        <td className="px-4 py-3">{row.ip_location || "-"}</td>
                         <td className="px-4 py-3 font-mono text-xs">
-                          {row.username || "-"}
+                          {account.latest_event?.password || "-"}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">
-                          {row.password || "-"}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs">
-                          {row.captchavalue || "-"}
+                          {account.latest_event?.captchavalue || "-"}
                         </td>
                         <td className="px-4 py-3">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!ip || already || blocking}
-                            onClick={() => requestBlacklist(row)}
-                            title={
-                              already
+                          <div className="flex flex-wrap gap-1">
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="h-auto px-1"
+                              onClick={() => openHistory(account)}
+                            >
+                              {t("project.history")}
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={!ip || already || blocking}
+                              onClick={() => requestBlacklist(account)}
+                              title={
+                                already
+                                  ? t("project.alreadyBlacklisted")
+                                  : t("project.addToBlacklist")
+                              }
+                            >
+                              <ShieldBan className="h-3.5 w-3.5" />
+                              {already
                                 ? t("project.alreadyBlacklisted")
-                                : t("project.addToBlacklist")
-                            }
-                          >
-                            <ShieldBan className="h-3.5 w-3.5" />
-                            {already
-                              ? t("project.alreadyBlacklisted")
-                              : t("project.addToBlacklist")}
-                          </Button>
+                                : t("project.addToBlacklist")}
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -302,6 +400,86 @@ export default function ProjectRecords() {
           </table>
         </CardContent>
       </Card>
+
+      {historyAccount ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4">
+          <Card className="my-8 w-full max-w-3xl">
+            <CardHeader>
+              <CardTitle>
+                {historyAccount.username || "-"} · {t("project.history")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {historyLoading ? (
+                <p className="text-sm text-slate-500">…</p>
+              ) : historyAttempts.length === 0 ? (
+                <p className="text-sm text-slate-500">
+                  {t("project.historyEmpty")}
+                </p>
+              ) : (
+                historyAttempts.map((attempt) => (
+                  <div
+                    key={attempt.id}
+                    className="rounded-md border p-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs">
+                        {attempt.submission_id || "-"}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {format(attempt.started_at)} · {attempt.status || "-"}
+                      </span>
+                    </div>
+                    <table className="mt-2 w-full text-left text-xs">
+                      <thead className="text-slate-500">
+                        <tr>
+                          <th className="py-1">{t("project.tableTime")}</th>
+                          <th className="py-1">{t("project.tableUsername")}</th>
+                          <th className="py-1">{t("project.tablePassword")}</th>
+                          <th className="py-1">{t("project.tableCaptcha")}</th>
+                          <th className="py-1">IP</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {attempt.events.map((event) => (
+                          <tr key={event.id} className="border-t">
+                            <td className="py-1 whitespace-nowrap">
+                              {format(event.created_at)}
+                            </td>
+                            <td className="py-1 font-mono">
+                              {event.username || "-"}
+                            </td>
+                            <td className="py-1 font-mono">
+                              {event.password || "-"}
+                            </td>
+                            <td className="py-1 font-mono">
+                              {event.captchavalue || "-"}
+                            </td>
+                            <td className="py-1 font-mono">
+                              {event.ip_address || "-"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))
+              )}
+              <div className="flex justify-end">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setHistoryAccount(null);
+                    setHistoryAttempts([]);
+                  }}
+                >
+                  {t("common.close")}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      ) : null}
 
       <AlertDialog
         open={!!pendingIp}
