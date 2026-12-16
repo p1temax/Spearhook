@@ -226,9 +226,9 @@ type ConfirmPolicy struct {
 | `send_mail_campaign` | destructive | `campaign_id` | **AlwaysConfirm** |
 | `bind_robot` | write | `project_id`, `robot_id` | 绑 Webhook |
 | `list_project_hooks` | read | `project_id` | 已绑定的 Webhook |
-| `project_action` | write | `project_id`, `action`, `target?`: `local`\|`agent` | local = 主控本机（Docker 容器 / local Flask）；agent = 远端 Agent 部署 |
+| `project_action` | write | `project_id`, `action`, `target?`: `local`\|`agent` | local = 主控本机（内置 Go 运行时 / Docker 容器）；agent = 远端 Agent 部署 |
 | `update_project` | write | `project_id`, `name?`, `run_mode?`, `phishing_page_id?`, `agent_ids?`, `robot_ids?` … | 修改已有项目；仅更新传入字段 |
-| `build_project` | write | `project_id` | 构建 Docker 镜像（本机 Docker 启动前置） |
+| `build_project` | write | `project_id` | 准备渲染页面与共享 Go 运行时（本机 Docker 启动前置） |
 | `get_project_logs` | read | `project_id`, `limit?` | 构建/容器状态、容器日志、部署日志 |
 | `list_info_gather_jobs` | read | `limit?` | 信息搜集历史 |
 | `list_mail_campaigns` | read | `limit?` | 邮件活动列表 |

@@ -68,3 +68,17 @@ func TestFindInsecureSecuritySettingsFlagsExampleAgentRegistrationToken(t *testi
 		t.Fatalf("unexpected insecure setting path %q", issues[0].Path)
 	}
 }
+
+func TestServerPortDefaultAndConfigured(t *testing.T) {
+	previous := runtimeConfig
+	t.Cleanup(func() { runtimeConfig = previous })
+
+	runtimeConfig = RuntimeFileConfig{}
+	if got := ServerPort(); got != defaultPort {
+		t.Fatalf("default ServerPort() = %d, want %d", got, defaultPort)
+	}
+	runtimeConfig.Server.Port = 9123
+	if got := ServerPort(); got != 9123 {
+		t.Fatalf("configured ServerPort() = %d, want 9123", got)
+	}
+}

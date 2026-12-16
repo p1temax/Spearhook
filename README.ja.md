@@ -53,7 +53,7 @@ Spearhook は、認可されたセキュリティ演習のライフサイクル�
 ### 設計の特徴
 
 - **単一バイナリ配布**：Next.js の静的エクスポート（`frontend/dist`）、オフライン IP 位置情報 DB（`assets/qqwry.dat`）、および QR リレー用スクリプト一式を `go:embed` で Go 実行ファイルに直接同梱します。
-- **制御面と実行面の分離**：プロジェクトはコントロールプレーン上のローカル Docker コンテナまたは Flask プロセスで実行できるほか、複数のリモート `spearhook-agent` ノードへ分散配備してログを集約できます。
+- **制御面と実行面の分離**：プロジェクトはコントロールプレーン上の内蔵 Go `net/http` ランタイム（外部依存なし）またはローカル Docker コンテナで実行できるほか、複数のリモート `spearhook-agent` ノードへ分散配備してログを集約できます。
 - **制御された AI ネイティブ運用**：内蔵チャットアシスタントはホワイトリスト登録されたプラットフォームツールのみを実行し、メール一斉送信やデータエクスポートなどの破壊的操作は必ず人間の明示的な確認を挟みます。
 - **組み込みのセキュリティガバナンス**：`admin` / `operator` のロール分離、機密情報・レコードの AES-GCM 保存時暗号化、追記専用で削除不可の監査ログ、アプリ層＋Linux ファイアウォール二層の IP ブラックリストを提供します。
 
@@ -64,7 +64,7 @@ Spearhook は、認可されたセキュリティ演習のライフサイクル�
 | コントロールプレーン | Go 1.24, Gin, GORM, PostgreSQL 16, JWT, AES-GCM, chromedp, Docker SDK, gopsutil |
 | Web コンソール | Next.js 16（静的エクスポート）, React 19, TypeScript 5, Tailwind CSS, Radix UI, Zustand, Recharts, i18next |
 | 分散 Agent | 独立した静的 Go バイナリ（`cmd/spearhook-agent`）、外部ランタイム不要 |
-| ページランタイム | Python 3 + Flask + Flask-CORS（ローカルプロセスまたは Docker コンテナ） |
+| ページランタイム | 内蔵 Go `net/http` ランタイム（ローカルモード）または Docker コンテナ |
 | QR リレークライアント | Python 3 + `mss` + `Pillow` + `pyzbar` + `requests` |
 
 ### ディレクトリ構成
@@ -82,6 +82,7 @@ spearhook_v2/
 ├── audit/                     # 追記専用の監査ログライター
 ├── cmd/
 │   ├── spearhook-agent/       # 分散型軽量実行エージェント
+│   ├── spearhook-runtime/     # Docker 共有軽量 Go ランタイム（依存ゼロの静的バイナリ）
 │   ├── generate-encryption-key/ # 256-bit 暗号鍵生成 CLI
 │   ├── reset-password/        # 管理者パスワード再設定 CLI
 │   └── migrate-db/            # SQLite → PostgreSQL 一括移行 CLI
@@ -93,7 +94,7 @@ spearhook_v2/
 │   └── qr-relay/              # ローカル QR スクリーンキャプチャ＆送信クライアント
 ├── assets/                    # 同梱オフライン IP DB（qqwry.dat）＆ロゴ素材
 ├── docs/                      # アーキテクチャ・デプロイ・プレースホルダー詳細ガイド
-├── Dockerfile                 # マルチステージビルド（Node 22 → Go 1.24 → Alpine 3.20 + Chromium + Python/Flask）
+├── Dockerfile                 # マルチステージビルド（Node 22 → Go 1.24 → Alpine 3.20 + Chromium）
 ├── docker-compose.yml         # PostgreSQL 16 + Spearhook 構成ファイル
 ├── config.yaml.example        # コントロールプレーン設定テンプレート
 └── agent.yaml.example         # リモート Agent 設定テンプレート
@@ -110,7 +111,7 @@ spearhook_v2/
   - 静的取得に加え、SPA ページはヘッドレス Chromium（`chromedp`）で自動レンダリング取得。
   - ローカル HTML アップロード（最大 30 MB）と AI によるフォーム・アセット書き換え（OpenAI 互換 / Anthropic Messages 対応、SSE 進捗通知）、ビルド時のプレースホルダー自動置換（`{{SUBMIT_URL}}`、`{{REDIRECT_URL}}`、`{{QR_RELAY_URL}}`、`{{QR_RELAY_IMG}}`）をサポート。
 - **プロジェクト管理（`/projects`）**
-  - **ローカル Docker**（一覧から直接イメージビルド可能、Docker アクティブ context および OrbStack / Docker Desktop / Colima の socket を自動検出）、**ローカル Flask**、**リモート Agent**（ノードごとに `20000–30000` から空きポートを自動割当）の 3 モードに対応。`1–65535` の安全ポート指定と、プロジェクト管理画面上部の Docker / Flask 実行環境ステータス確認を備えています。
+  - **内蔵ランタイム**（既定の Go `net/http`、外部依存なし）、**ローカル Docker**（一覧から直接イメージビルド可能、Docker アクティブ context および OrbStack / Docker Desktop / Colima の socket を自動検出）、**リモート Agent**（ノードごとに `20000–30000` から空きポートを自動割当）の 3 モードに対応。`1–65535` の安全ポート指定と、プロジェクト管理画面上部の Docker 実行環境ステータス確認を備えています。
   - TLS 証明書マウント、リアルタイムログ、ヘルスチェック、追記専用暗号化イベント（`CredentialSubmissionEvent`）のアカウント／試行別集計、オフライン IP 位置情報およびメールキャンペーン帰属をサポート。
 - **メール演習＆計測（`/workbench/mail`、`/smtp-services`）**
   - 暗号化保存された SMTP プロファイルと再利用テンプレートにより、即時または予約一斉配信が可能。
@@ -145,8 +146,8 @@ flowchart TB
     end
 
     subgraph Runtime["実行ランタイム"]
-        LocalDocker["ローカル Docker コンテナ\n自動生成 Flask サービス"]
-        LocalFlask["ローカル Python Flask プロセス"]
+        LocalDocker["ローカル Docker コンテナ\n共有 Go ランタイム（spearhook-runtime）"]
+        LocalFlask["内蔵 Go ランタイム\nnet/http"]
         Agents["リモート spearhook-agent\nハートビート / タスクリース / ログ集約"]
     end
 
@@ -171,7 +172,8 @@ flowchart TB
     AI <--> LLM
     AI <--> Search
     API --> SMTP
-    LocalDocker --> Webhook
+    API --> Webhook
+    LocalDocker --> API
     LocalFlask --> Webhook
     Agents --> API
     QR --> API
@@ -186,7 +188,7 @@ flowchart TB
 - **Docker Compose（推奨）**：Docker Engine 20.10+ および Docker Compose v2
 - **ソースビルド／開発**：
   - Go `1.24+`、Node.js `22+`、PostgreSQL `16+`（コントロールプレーンは PostgreSQL 必須）
-  - 任意：Chromium（SPA レンダリング用）、Python 3 + `flask`/`flask-cors`/`requests`（ローカル Flask 用）、Docker Daemon（ローカル Docker 用）
+  - 任意：Chromium（SPA レンダリング用）、Docker Daemon（ローカル Docker 用）
 
 ### 方法 1：Docker Compose（推奨）
 
@@ -244,7 +246,7 @@ cd frontend && npm run dev
 ### 方法 3：クロスビルド＆SSH ワンコマンドデプロイ
 
 ```bash
-# フロント＋全プラットフォーム向けバイナリ（制御面 & Agent）を release/ へビルド
+# フロント＋全プラットフォーム向けバイナリ（制御面・Agent・Linux Docker ランタイム amd64/arm64）を release/ へビルド
 ./scripts/build-all.sh
 
 # SSH デプロイ（バイナリ + systemd モード）
@@ -261,13 +263,13 @@ INSTALL_DOCKER=1 ./scripts/deploy.sh docker <ホストIP> root 22
 1. **システム設定**：**システム → AI 設定** で LLM を登録・テストし、必要に応じて **検索設定** と **メール追跡**（公開 `public_base_url` およびリダイレクト許可ホスト）を設定します。
 2. **配信・通知チャネル登録**：**SMTP サービス** と **通知ボット** を登録・疎通確認します。
 3. **ページ準備**：**ワークベンチ → ページビルダー** で対象 URL を取得、または HTML をアップロードして AI 書換え・保存します。
-4. **プロジェクト作成・起動**：**プロジェクト** で実行モード（ローカル Docker / ローカル Flask / リモート Agent）を選び、通知ボットや QR リレーを紐付けます。
+4. **プロジェクト作成・起動**：**プロジェクト** で実行モード（内蔵ランタイム / ローカル Docker / リモート Agent）を選び、通知ボットや QR リレーを紐付けます。
 5. **演習実行と振り返り**：メールキャンペーンや QR リレーを開始（`/chat` からの一括指示も可能）し、結果・ダッシュボード・監査ログを確認します。
 
 ### 本番運用時の注意点とリバースプロキシ
 
 - **非対話環境（Docker / systemd）では既定シークレットを必ず変更**：`security.*` が未設定またはサンプル値のままだと起動確認プロンプトが発生し、TTY のない環境では自動終了します。
-- **ローカル Docker モードには `python:3.9-slim` が必要**：閉域網などでは事前に `docker pull python:3.9-slim` を実行してください。
+- **ローカル Docker モードは共有ランタイムイメージを使用**：全 Docker プロジェクトが軽量な `spearhook-runtime:latest` Go イメージを共有します（プロジェクトごとのビルド不要、Python/Flask/PyPI 依存ゼロ）。初回起動時に制御面が Docker デーモンのアーキテクチャ（`amd64`/`arm64`）を判定し、同梱の Linux ELF `spearhook-runtime` バイナリを検証して `FROM scratch` でオフライン構築します（Release アーカイブ・`build-all.sh`・`deploy.sh`・Docker イメージに同梱）。別アーキテクチャやバイナリ不在時は制御面に埋め込まれた Go ソース（`golang:1.24-alpine`）へ自動フォールバックし、`SPEARHOOK_RUNTIME_BINARY` での明示指定にも対応します。
 - **リバースプロキシで SSE バッファリングを無効化**：AI チャット・ページ取得・QR 状態監視は SSE を使用します。Nginx 設定例：
   ```nginx
   location / {
@@ -297,7 +299,7 @@ AI・検索・メール追跡設定は初回起動後にコンソールから動
 | `database.path` | ログ・成果物・初期パスワードの基準データパス | `SPEARHOOK_DB_PATH` |
 | `security.encryption_key` | AES-GCM マスター鍵（**初期化後の変更厳禁**） | — |
 | `security.jwt_secret` | JWT 署名鍵 | — |
-| `security.container_secret` | 生成された Flask ランタイムがトークン取得に使う共有鍵 | — |
+| `security.container_secret` | 共有 Docker ランタイム（`spearhook-runtime`）がコールバックトークン取得に使う共有鍵 | — |
 | `security.agent_registration_token` | Agent 初回登録トークン（空時は `container_secret` を利用） | — |
 | `security.platform_basic_auth_enabled` | 外周 HTTP Basic 認証の有効化（既定 `true`） | — |
 | `chat.*` | 任意：`max_tool_rounds`（`8`）、`rate_min_interval_ms`（`800`）、`daily_limit`（`200`）、`max_history_messages`（`40`） | — |

@@ -194,7 +194,7 @@ type Project struct {
 	Name               string              `json:"name" gorm:"size:100;not null"`
 	Description        string              `json:"description" gorm:"type:text"`
 	Robots             []Robot             `json:"robots" gorm:"many2many:robot_projects;"`
-	RunMode            ProjectRunMode      `json:"run_mode" gorm:"size:20;default:'docker'"`
+	RunMode            ProjectRunMode      `json:"run_mode" gorm:"size:20;default:'local'"`
 	FrontendRoute      string              `json:"frontend_route" gorm:"size:100;default:'/'"`
 	ContainerRoute     string              `json:"container_route" gorm:"column:flask_route;size:100;default:'/api/submit'"`
 	UseHTTPS           bool                `json:"use_https" gorm:"default:false"`

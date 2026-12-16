@@ -53,7 +53,7 @@ Spearhook unifies the full lifecycle of authorized security awareness drills—*
 ### Key Design Highlights
 
 - **Single-Binary Delivery**: The Next.js static export (`frontend/dist`), offline IP geolocation database (`assets/qqwry.dat`), and QR relay script bundle are embedded directly into the Go binary via `go:embed`.
-- **Decoupled Control Plane & Runtimes**: Drill projects run locally via Docker containers or isolated Python Flask processes, or distribute across remote `spearhook-agent` nodes with centralized log aggregation.
+- **Decoupled Control Plane & Runtimes**: Drill projects run locally via the built-in Go `net/http` runtime (zero external dependencies) or Docker containers, or distribute across remote `spearhook-agent` nodes with centralized log aggregation.
 - **Controlled AI-Native Orchestration**: The built-in chat assistant acts strictly through whitelisted platform tools. Destructive actions (sending campaigns, exporting records) pause for explicit human confirmation, and all writes are recorded in immutable audit logs.
 - **Built-In Governance**: Role separation (`admin` / `operator`), AES-GCM encryption at rest for secrets and records, append-only audit trails, and application + Linux host firewall IP blocking.
 
@@ -64,7 +64,7 @@ Spearhook unifies the full lifecycle of authorized security awareness drills—*
 | Control Plane | Go 1.24, Gin, GORM, PostgreSQL 16, JWT, AES-GCM, chromedp, Docker SDK, gopsutil |
 | Web Console | Next.js 16 (static export), React 19, TypeScript 5, Tailwind CSS, Radix UI, Zustand, Recharts, i18next |
 | Distributed Agent | Standalone static Go binary (`cmd/spearhook-agent`), zero runtime dependencies |
-| Project Runtime | Python 3 + Flask + Flask-CORS (local process or Docker container) |
+| Project Runtime | Built-in Go `net/http` runtime (local mode) or Docker containers |
 | QR Relay Client | Python 3 + `mss` + `Pillow` + `pyzbar` + `requests` |
 
 ### Project Structure
@@ -82,6 +82,7 @@ spearhook_v2/
 ├── audit/                     # Immutable audit log writer
 ├── cmd/
 │   ├── spearhook-agent/       # Lightweight distributed execution agent
+│   ├── spearhook-runtime/     # Minimal zero-dependency Go runtime for shared Docker project containers
 │   ├── generate-encryption-key/ # 256-bit random encryption key generator
 │   ├── reset-password/        # Admin strong password reset utility
 │   └── migrate-db/            # One-time SQLite → PostgreSQL migration tool
@@ -93,7 +94,7 @@ spearhook_v2/
 │   └── qr-relay/              # Local screen-capture QR frame uploader
 ├── assets/                    # Embedded offline IP DB (qqwry.dat) & README logos
 ├── docs/                      # Architecture, deployment, placeholder, and demo hosting guides
-├── Dockerfile                 # Multi-stage image (Node 22 → Go 1.24 → Alpine 3.20 + Chromium + Python/Flask)
+├── Dockerfile                 # Multi-stage image (Node 22 → Go 1.24 → Alpine 3.20 + Chromium)
 ├── docker-compose.yml         # PostgreSQL 16 + Spearhook control plane stack
 ├── config.yaml.example        # Control-plane config template
 └── agent.yaml.example         # Distributed agent config template
@@ -112,7 +113,7 @@ spearhook_v2/
   - Supports uploading local HTML (up to 30 MB) and AI-assisted form/asset rewriting over SSE progress events (OpenAI-compatible `chat/completions` or Anthropic `/messages`).
   - Automatic placeholder substitution during project build/deploy: `{{SUBMIT_URL}}`, `{{REDIRECT_URL}}`, `{{QR_RELAY_URL}}`, and `{{QR_RELAY_IMG}}`.
 - **Projects (`/projects`)**
-  - Three execution modes: **Local Docker** (with inline build action in the project list and automatic Docker context / OrbStack / Docker Desktop / Colima socket discovery), **Local Flask**, and **Distributed Agents** (automatic per-agent port allocation in `20000–30000`). Includes a header runtime readiness popover (Docker daemon & local Flask checks) and full `1–65535` safe port selection.
+  - Three execution modes: **Built-in** (default Go `net/http` runtime, zero external dependencies), **Local Docker** (with inline build action in the project list and automatic Docker context / OrbStack / Docker Desktop / Colima socket discovery), and **Distributed Agents** (automatic per-agent port allocation in `20000–30000`). Includes a header runtime readiness popover (Docker daemon check) and full `1–65535` safe port selection.
   - Supports custom routes, TLS certificate mounting, real-time logs, health checks, and append-only encrypted event projections (`CredentialSubmissionEvent` / `CredentialAccount` / `CredentialAttempt`) enriched with offline IP geolocation and mail-campaign attribution.
 - **Mail (`/workbench/mail`, `/smtp-services`)**
   - Reusable SMTP profiles (passwords encrypted at rest, never returned by APIs) and reusable templates with immediate or scheduled bulk delivery.
@@ -150,8 +151,8 @@ flowchart TB
     end
 
     subgraph Runtime["Execution Runtimes"]
-        LocalDocker["Local Docker Containers\nGenerated Flask Service"]
-        LocalFlask["Local Python Flask Process"]
+        LocalDocker["Local Docker Containers\nShared Go Runtime (spearhook-runtime)"]
+        LocalFlask["Built-in Go Runtime\nnet/http"]
         Agents["Remote spearhook-agent\nHeartbeat / Task Lease / Central Logs"]
     end
 
@@ -176,7 +177,8 @@ flowchart TB
     AI <--> LLM
     AI <--> Search
     API --> SMTP
-    LocalDocker --> Webhook
+    API --> Webhook
+    LocalDocker --> API
     LocalFlask --> Webhook
     Agents --> API
     QR --> API
@@ -191,7 +193,7 @@ flowchart TB
 - **Docker Compose (Recommended)**: Docker Engine 20.10+ & Docker Compose v2
 - **From Source / Development**:
   - Go `1.24+`, Node.js `22+`, PostgreSQL `16+` (PostgreSQL is required for the control plane)
-  - Optional: Chromium (for SPA page rendering), Python 3 + `flask`/`flask-cors`/`requests` (for local Flask mode), Docker Daemon (for local Docker mode)
+  - Optional: Chromium (for SPA page rendering), Docker Daemon (for local Docker mode)
 
 ### Option 1: Docker Compose (Recommended)
 
@@ -249,7 +251,7 @@ Health probes: `GET /healthz` (liveness) and `GET /readyz` (database readiness).
 ### Option 3: Cross-Platform Build & SSH Deployment
 
 ```bash
-# Build frontend + Linux/macOS/Windows binaries for both spearhook and spearhook-agent into release/
+# Build frontend + Linux/macOS/Windows binaries for spearhook, spearhook-agent, and Linux spearhook-runtime (amd64/arm64) into release/
 ./scripts/build-all.sh
 
 # One-command SSH deployment (binary + systemd mode)
@@ -266,13 +268,13 @@ INSTALL_DOCKER=1 ./scripts/deploy.sh docker <host> root 22
 1. **System setup**: Configure an LLM endpoint (**System → AI Settings**), optional search providers (**System → Search Settings**), and your externally reachable `public_base_url` + redirect host allowlist (**System → Mail Tracking**).
 2. **Delivery & alerting**: Add an SMTP profile (**SMTP Services**) and at least one webhook bot (**Robots**).
 3. **Prepare a landing page**: Mirror a target URL or upload/rewrite HTML in **Workbench → Page Builder**.
-4. **Launch a project**: Create a project in **Projects**, choose Local Docker / Local Flask / Remote Agents, and bind your notification channels or QR relay.
+4. **Launch a project**: Create a project in **Projects**, choose Built-in / Local Docker / Remote Agents, and bind your notification channels or QR relay.
 5. **Run & review**: Launch a mail campaign or QR relay (or orchestrate the full chain from `/chat`), then review submissions, dashboard telemetry, and audit logs.
 
 ### Production Tips & Reverse Proxy
 
 - **Replace example secrets before non-interactive startup**: If `security.*` still contains example defaults, startup prompts for confirmation and aborts automatically in non-TTY environments (Docker / systemd).
-- **Pre-pull `python:3.9-slim` for local Docker mode**: Local Docker builds require `python:3.9-slim` (`utils/docker.go`). In restricted networks, run `docker pull python:3.9-slim` beforehand.
+- **Shared runtime image for local Docker mode**: Docker projects share the lightweight `spearhook-runtime:latest` Go image (no per-project build, no Python/Flask/PyPI). On the first Docker project start, the control plane detects the target Docker daemon architecture (`amd64`/`arm64`), validates any local `spearhook-runtime` Linux ELF binary (`FROM scratch`, zero external image pull; bundled in release archives, `build-all.sh`, `deploy.sh`, and the Docker image), and automatically falls back to its embedded Go source (`golang:1.24-alpine`) for cross-arch daemons or source-only checkouts. You can also set `SPEARHOOK_RUNTIME_BINARY` to point to a specific Linux ELF binary.
 - **Disable proxy buffering for SSE**: AI chat, page mirroring, and QR status rely on Server-Sent Events. Example Nginx snippet:
   ```nginx
   location / {
@@ -287,7 +289,7 @@ INSTALL_DOCKER=1 ./scripts/deploy.sh docker <host> root 22
       proxy_read_timeout 300s;
   }
   ```
-- **Docker Compose on macOS / Windows**: `docker-compose.yml` uses `network_mode: host` for Linux local-Flask port exposure. On Docker Desktop (macOS/Windows), switch to explicit `ports: ["8000:8000"]` (and point `SPEARHOOK_DB_DSN` host to `postgres`) or run from source.
+- **Docker Compose on macOS / Windows**: `docker-compose.yml` uses `network_mode: host` for Linux built-in runtime port exposure. On Docker Desktop (macOS/Windows), switch to explicit `ports: ["8000:8000"]` (and point `SPEARHOOK_DB_DSN` host to `postgres`) or run from source.
 - **Protect `security.encryption_key`**: Back up this key offline and avoid rotating it carelessly, as encrypted database records depend on it.
 
 ### Core Configuration (`config.yaml`)
@@ -302,7 +304,7 @@ AI profiles, search providers, and mail tracking settings are editable live from
 | `database.path` | Base data directory path for logs, artifacts, and initial admin password file | `SPEARHOOK_DB_PATH` |
 | `security.encryption_key` | AES-GCM master key for sensitive DB fields (**do not change arbitrarily after init**) | — |
 | `security.jwt_secret` | JWT signing secret | — |
-| `security.container_secret` | Shared secret used by generated Flask runtimes to obtain callback tokens | — |
+| `security.container_secret` | Shared secret used by `spearhook-runtime` Docker containers to obtain callback tokens | — |
 | `security.agent_registration_token` | Token for first-time agent registration (falls back to `container_secret` if empty) | — |
 | `security.platform_basic_auth_enabled` | Enable perimeter HTTP Basic Auth (default `true`) | — |
 | `chat.*` | Optional tuning for `max_tool_rounds` (`8`), `rate_min_interval_ms` (`800`), `daily_limit` (`200`), `max_history_messages` (`40`) | — |

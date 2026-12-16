@@ -30,3 +30,26 @@ func TestReadActiveDockerContextHost(t *testing.T) {
 		t.Fatalf("default context got %q, want empty", got)
 	}
 }
+
+func TestNormalizeDockerArch(t *testing.T) {
+	cases := map[string]string{
+		"x86_64":  "amd64",
+		"amd64":   "amd64",
+		"AMD64":   "amd64",
+		"aarch64": "arm64",
+		"arm64":   "arm64",
+		"arm64v8": "arm64",
+		"i686":    "386",
+		"386":     "386",
+		"armv7l":  "arm",
+		"ppc64le": "ppc64le",
+		"s390x":   "s390x",
+		"riscv64": "riscv64",
+		"":        "",
+	}
+	for input, want := range cases {
+		if got := NormalizeDockerArch(input); got != want {
+			t.Errorf("NormalizeDockerArch(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { Box, Check, CheckCircle2, Copy, Plus, RefreshCw, Terminal, XCircle } from "lucide-react";
+import { Box, Check, CheckCircle2, Copy, Plus, RefreshCw, XCircle } from "lucide-react";
 import { api } from "@/api";
 import { isAdminRole, useAuthStore } from "@/auth/auth-store";
 import { useI18n } from "@/i18n";
@@ -75,7 +75,6 @@ type RuntimeCheckItem = {
 type RuntimeEnvReport = {
   checked_at: string;
   docker: RuntimeCheckItem;
-  flask: RuntimeCheckItem;
 };
 
 export type ProjectRow = {
@@ -153,7 +152,7 @@ type FormState = {
 
 const emptyForm = (): FormState => ({
   name: "",
-  run_mode: "docker",
+  run_mode: "local",
   frontend_route: "",
   login_url: "",
   use_https: false,
@@ -293,7 +292,7 @@ export default function ProjectListPage() {
     setEnvLoading(true);
     try {
       const { data } = await api.getEnvironmentCheck(refresh);
-      if (data?.docker && data?.flask) {
+      if (data?.docker) {
         setRuntimeEnv(data as RuntimeEnvReport);
       }
     } catch {
@@ -718,20 +717,6 @@ export default function ProjectListPage() {
                   />
                   Docker
                 </span>
-                <span aria-hidden className="h-3 w-px bg-border" />
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className={cn(
-                      "h-2 w-2 rounded-full",
-                      !runtimeEnv
-                        ? "bg-muted-foreground/40"
-                        : runtimeEnv.flask.ok
-                          ? "bg-emerald-500"
-                          : "bg-red-500",
-                    )}
-                  />
-                  Flask
-                </span>
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80 p-3">
@@ -758,12 +743,6 @@ export default function ProjectListPage() {
                       label: t("project.envDockerDaemon"),
                       icon: Box,
                       item: runtimeEnv?.docker,
-                    },
-                    {
-                      key: "flask",
-                      label: t("project.envFlaskRuntime"),
-                      icon: Terminal,
-                      item: runtimeEnv?.flask,
                     },
                   ] as const
                 ).map(({ key, label, icon: Icon, item }) => (
@@ -999,14 +978,6 @@ export default function ProjectListPage() {
                     className="gap-1.5"
                     onClick={() => setForm({ ...form, run_mode: "local" })}
                   >
-                    {runtimeEnv ? (
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          runtimeEnv.flask.ok ? "bg-emerald-400" : "bg-red-400",
-                        )}
-                      />
-                    ) : null}
                     {t("project.localFlask")}
                   </Button>
                   <span className="text-xs text-slate-500">
@@ -1016,12 +987,6 @@ export default function ProjectListPage() {
                 {runtimeEnv && form.run_mode === "docker" && !runtimeEnv.docker.ok ? (
                   <p className="text-xs text-amber-600 dark:text-amber-400">
                     {t("project.envDockerModeHint")}
-                  </p>
-                ) : null}
-                {runtimeEnv && form.run_mode === "local" && !runtimeEnv.flask.ok ? (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    {t("project.envLocalModeHint")}
-                    {runtimeEnv.flask.suggestion ? ` (${runtimeEnv.flask.suggestion})` : ""}
                   </p>
                 ) : null}
               </div>

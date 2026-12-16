@@ -204,6 +204,9 @@ func GinMode() string {
 }
 
 func ServerPort() int {
+	if runtimeConfig.Server.Port <= 0 {
+		return defaultPort
+	}
 	return runtimeConfig.Server.Port
 }
 

@@ -17,6 +17,7 @@ import (
 	"spearhook/handlers"
 	"spearhook/middleware"
 	"spearhook/models"
+	"spearhook/platform"
 	"spearhook/platform/hostmetrics"
 	"spearhook/utils"
 
@@ -113,6 +114,11 @@ func main() {
 			Name: "Startup recovery", OK: true, Detail: "ready",
 		})
 	}
+	restoredNative := platform.RestoreRunningNativeProjects()
+	checks = append(checks, utils.StartupCheck{
+		Name: "Native runtime", OK: true, Detail: fmt.Sprintf("restored %d project(s)", restoredNative),
+	})
+	defer platform.ShutdownAll()
 
 	if err := handlers.SyncEnabledIPBlacklistToHostFirewall(config.GetDB()); err != nil {
 		checks = append(checks, utils.StartupCheck{
@@ -535,6 +541,7 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
+		platform.ShutdownAll()
 	}
 }
 
@@ -575,7 +582,7 @@ func confirmInsecureSecuritySettings(issues []config.InsecureSecuritySetting) bo
 		"Security configuration warning",
 		"The following sensitive settings are still default or empty:",
 		items,
-		"Update these values in config.yaml with long random secrets before production use. Continuing with weak defaults may put tokens, credential encryption, and Flask callback auth at risk.",
+		"Update these values in config.yaml with long random secrets before production use. Continuing with weak defaults may put tokens, credential encryption, and container callback auth at risk.",
 	)
 
 	if !utils.AskYesNo("Continue startup anyway? [y/N]: ") {
@@ -602,48 +609,27 @@ func checkRequiredDockerImage() utils.StartupCheck {
 	dockerClient, err := utils.NewDockerClient()
 	if err != nil {
 		return utils.StartupCheck{
-			Name: "Docker image", OK: false, Detail: "cannot connect to Docker, skipped",
+			Name: "Docker runtime image", OK: false, Detail: "cannot connect to Docker, skipped",
 		}
 	}
 	defer dockerClient.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	exists, err := dockerClient.ImageExists(ctx, utils.RequiredProjectBaseImage)
+	exists, err := dockerClient.ImageExists(ctx, utils.RuntimeImageName)
 	cancel()
 	if err != nil {
 		return utils.StartupCheck{
-			Name: "Docker image", OK: false, Detail: err.Error(),
+			Name: "Docker runtime image", OK: false, Detail: err.Error(),
 		}
 	}
 	if exists {
 		return utils.StartupCheck{
-			Name: "Docker image", OK: true, Detail: utils.RequiredProjectBaseImage + " present",
-		}
-	}
-
-	utils.PrintStartupInfoPanel(
-		"Docker base image missing",
-		[]string{
-			fmt.Sprintf("Required image: %s", utils.RequiredProjectBaseImage),
-			fmt.Sprintf("Manual pull: docker pull %s", utils.RequiredProjectBaseImage),
-			"Project Docker builds need this image on the host.",
-		},
-	)
-	if !utils.AskYesNo("Download this image now? [y/N]: ") {
-		return utils.StartupCheck{
-			Name: "Docker image", OK: false, Detail: "missing; download skipped",
-		}
-	}
-
-	pullCtx, pullCancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer pullCancel()
-	if err := dockerClient.PullImage(pullCtx, utils.RequiredProjectBaseImage, os.Stdout); err != nil {
-		return utils.StartupCheck{
-			Name: "Docker image", OK: false, Detail: "pull failed: " + err.Error(),
+			Name: "Docker runtime image", OK: true, Detail: utils.RuntimeImageName + " present",
 		}
 	}
 	return utils.StartupCheck{
-		Name: "Docker image", OK: true, Detail: utils.RequiredProjectBaseImage + " ready",
+		Name: "Docker runtime image", OK: true,
+		Detail: utils.RuntimeImageName + " will be built automatically on first Docker project start",
 	}
 }
 

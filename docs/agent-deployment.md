@@ -88,7 +88,7 @@ POST /api/agent/deployments/{id}/logs/     上传项目日志
 ./scripts/build-all.sh
 ```
 
-`release/` 目录会同时生成主控端和 Agent 的多平台文件，例如：
+`release/` 目录会同时生成主控端、Agent 多平台文件以及 Docker 模式共享运行时（`spearhook-runtime-linux-amd64` / `spearhook-runtime-linux-arm64`），其中 Agent 文件例如：
 
 ```text
 spearhook-agent-linux-amd64

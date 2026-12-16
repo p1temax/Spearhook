@@ -19,7 +19,7 @@ const demoProjects = [
     has_ssl_cert: false,
     container_status: "running",
     docker_image: "",
-    container_id: "local:demo-1",
+    container_id: "native:1",
     port: 8090,
     login_url: "https://example.com/q4-login",
     qr_relay_id: null,
@@ -43,7 +43,7 @@ const demoProjects = [
     use_https: false,
     has_ssl_cert: false,
     container_status: "building",
-    docker_image: "spearhook-finance-login:latest",
+    docker_image: "spearhook-runtime:latest",
     container_id: "",
     port: 8091,
     login_url: "https://example.com/finance",
@@ -605,7 +605,7 @@ function projectById(id: string) {
   const project = demoProjects.find((item) => String(item.id) === id) || demoProjects[0];
   return {
     ...project,
-    container_code: "from flask import Flask\napp = Flask(__name__)\n\n@app.route('/')\ndef index():\n    return 'Demo landing page'\n",
+    container_code: "shared runtime image: spearhook-runtime:latest\nfrontend route: /\ncontainer route: /api/submit\nrendered index.html: data/docker_apps/project_1/index.html",
     html_file_path: "/tmp/demo/index.html",
   };
 }
@@ -627,12 +627,6 @@ const adapters: Array<{
         detail: "API 1.47 · linux/amd64",
         latency_ms: 10,
       },
-      flask: {
-        ok: true,
-        summary: "Python 3.11.9 · flask, flask_cors, requests",
-        detail: "/usr/bin/python3",
-        latency_ms: 14,
-      },
     }),
   },
   { pattern: /^\/api\/projects\/?$/, data: () => demoProjects },
@@ -645,7 +639,7 @@ const adapters: Array<{
     { id: 3, logged_at: iso(1), agent_id: 2, level: "warn", message: "Reverse proxy health check took 420ms", deployment_id: 12 },
   ] },
   { pattern: /^\/api\/projects\/[^/]+\/container_log\/?$/, data: () => ({
-    log: "[demo] Flask application starting\n[demo] Listening on 127.0.0.1:8090\n[demo] Ready\n[demo] GET / 200\n[demo] POST /api/submit 201\n",
+    log: "[demo] Built-in Go runtime starting\n[demo] Listening on 0.0.0.0:8090\n[demo] Ready\n[demo] GET / 200\n[demo] POST /api/submit 200\n",
   }) },
   { pattern: /^\/api\/projects\/[^/]+\/build_status\/?$/, data: () => ({ status: "success", percent: 100, message: "Demo build complete" }) },
   { pattern: /^\/api\/agents\/?$/, data: () => demoAgents },

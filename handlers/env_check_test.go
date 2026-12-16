@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestGetEnvironmentCheckReturnsDockerAndFlask(t *testing.T) {
+func TestGetEnvironmentCheckReturnsDocker(t *testing.T) {
 	platform.ClearEnvCheckCache()
 	gin.SetMode(gin.TestMode)
 
@@ -36,12 +36,12 @@ func TestGetEnvironmentCheckReturnsDockerAndFlask(t *testing.T) {
 	}
 
 	adminRep := call(models.UserRoleAdmin)
-	if adminRep.Docker.Summary == "" || adminRep.Flask.Summary == "" {
-		t.Fatalf("expected docker and flask summaries, got %+v", adminRep)
+	if adminRep.Docker.Summary == "" {
+		t.Fatalf("expected docker summary, got %+v", adminRep)
 	}
 
 	opRep := call(models.UserRoleOperator)
-	if opRep.Docker.Detail != "" || opRep.Flask.Detail != "" {
+	if opRep.Docker.Detail != "" {
 		t.Fatalf("operator should not receive detail paths/errors: %+v", opRep)
 	}
 }

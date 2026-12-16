@@ -12,7 +12,6 @@
 #   SSH_PASSWORD=...          password auth (otherwise SSH key/BatchMode)
 #   DB_DSN=...                required PostgreSQL DSN
 #   INSTALL_CHROMIUM=1        binary mode: install Debian chromium for SPA clone
-#   INSTALL_PYTHON=1          binary mode: install Python/Flask for local projects
 #   INSTALL_DOCKER=0          docker mode: apt install docker.io if missing
 #   SKIP_BUILD=0              reuse existing binary/image
 #   BUILD_FRONTEND=0          binary mode: force npm build
@@ -58,7 +57,6 @@ REMOTE_DIR="${REMOTE_DIR:-/opt/spearhook}"
 SERVICE_NAME="${SERVICE_NAME:-spearhook}"
 IMAGE="${IMAGE:-spearhook:latest}"
 INSTALL_CHROMIUM="${INSTALL_CHROMIUM:-1}"
-INSTALL_PYTHON="${INSTALL_PYTHON:-1}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 BUILD_FRONTEND="${BUILD_FRONTEND:-0}"
@@ -214,16 +212,19 @@ ensure_remote_config
 # ---------------------------------------------------------------------------
 deploy_binary() {
   local bin="$ROOT_DIR/release/spearhook-linux-$ARCH"
+  local runtime_bin="$ROOT_DIR/release/spearhook-runtime-linux-$ARCH"
   if [ "$SKIP_BUILD" != 1 ]; then
     if [ "$BUILD_FRONTEND" = 1 ] || [ ! -f "$ROOT_DIR/frontend/dist/index.html" ]; then
       log "building frontend"
       (cd "$ROOT_DIR/frontend" && run npm ci --no-audit --no-fund && run npm run build)
     fi
-    log "building Linux/$ARCH binary"
+    log "building Linux/$ARCH binaries"
     mkdir -p "$ROOT_DIR/release"
     (cd "$ROOT_DIR" && run env GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 go build -ldflags='-s -w' -o "$bin" .)
+    (cd "$ROOT_DIR" && run env GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 go build -ldflags='-s -w' -o "$runtime_bin" ./cmd/spearhook-runtime)
   fi
   [ -f "$bin" ] || die "missing $bin (run without SKIP_BUILD=1 or build it first)"
+  [ -f "$runtime_bin" ] || die "missing $runtime_bin (run without SKIP_BUILD=1 or build it first)"
 
   if [ "$INSTALL_CHROMIUM" != 0 ]; then
     log "ensuring Chromium for headless QR clone"
@@ -231,21 +232,19 @@ deploy_binary() {
   else
     echo "WARNING: INSTALL_CHROMIUM=0; SPA/QR headless clone will fail unless Chromium is already installed"
   fi
-  if [ "$INSTALL_PYTHON" != 0 ]; then
-    log "ensuring Python/Flask for local project runtime"
-    ssh_run 'if ! python3 -c "import flask, flask_cors, requests" >/dev/null 2>&1; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-flask python3-flask-cors python3-requests >/dev/null; fi'
-  fi
 
-  log "uploading binary"
+  log "uploading binaries"
   ssh_run "mkdir -p '$REMOTE_DIR/data'"
   scp_to "$bin" "$REMOTE_DIR/spearhook.new"
+  scp_to "$runtime_bin" "$REMOTE_DIR/spearhook-runtime.new"
 
   log "installing systemd service"
   remote_script "REMOTE_DIR='$REMOTE_DIR' SERVICE_NAME='$SERVICE_NAME'" <<'REMOTE'
 set -euo pipefail
 cd "$REMOTE_DIR"
-chmod +x spearhook.new
+chmod +x spearhook.new spearhook-runtime.new
 mv -f spearhook.new spearhook
+mv -f spearhook-runtime.new spearhook-runtime
 cat > "/etc/systemd/system/$SERVICE_NAME.service" <<UNIT
 [Unit]
 Description=Spearhook control plane
@@ -311,8 +310,8 @@ deploy_docker() {
   fi
 
   log "starting container"
-  # Host network: local Flask projects bind host ports. Docker socket: sibling
-  # project containers are created on the host daemon.
+  # Host network: built-in Go runtime projects bind host ports directly.
+  # Docker socket: sibling project containers are created on the host daemon.
   ssh_run "docker rm -f '$SERVICE_NAME' >/dev/null 2>&1 || true; docker run -d --name '$SERVICE_NAME' --restart unless-stopped --network host -v '$REMOTE_DIR/config.yaml:/app/config.yaml:ro' -v '$REMOTE_DIR/data:/app/data' -v '/var/run/docker.sock:/var/run/docker.sock' -e CHROME_PATH=/usr/bin/chromium -e DOCKER_HOST=unix:///var/run/docker.sock -e TZ=Asia/Shanghai '$IMAGE'"
 
   ensure_remote_firewall

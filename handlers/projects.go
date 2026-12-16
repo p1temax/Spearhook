@@ -151,9 +151,8 @@ type projectHealthReportRequest struct {
 }
 
 const (
-	flaskRequirementsContent = platform.FlaskRequirementsContent
-	localContainerIDPrefix   = platform.LocalContainerIDPrefix
-	maxHTMLUploadSizeBytes   = platform.MaxHTMLUploadSizeBytes
+	localContainerIDPrefix = platform.LocalContainerIDPrefix
+	maxHTMLUploadSizeBytes = platform.MaxHTMLUploadSizeBytes
 )
 
 var errHTMLFileTooLarge = platform.ErrHTMLFileTooLarge
@@ -382,6 +381,11 @@ func parseLocalContainerPID(containerID string) (int, bool) {
 	return platform.ParseLocalContainerPID(containerID)
 }
 
+func parseLocalContainerPIDOK(containerID string) bool {
+	_, ok := parseLocalContainerPID(containerID)
+	return ok
+}
+
 func requestBackendBaseURL(c *gin.Context) string {
 	scheme := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto"))
 	if scheme == "" {
@@ -422,35 +426,6 @@ func projectServiceURL(c *gin.Context, project models.Project) string {
 	}
 
 	return fmt.Sprintf("%s://%s:%d%s", protocol, host, project.Port, route)
-}
-
-func prepareProjectRuntimeFiles(project *models.Project, targetDir string) (string, error) {
-	return platform.PrepareProjectRuntimeFiles(project, targetDir)
-}
-
-func writeProjectIndexHTML(project *models.Project, dstPath string) error {
-	rendered, err := utils.RenderProjectHTMLFile(project.HtmlFilePath, projectHTMLVars(project))
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dstPath, rendered, 0644)
-}
-
-func copyFile(srcPath string, dstPath string) error {
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-
-	dst, err := os.Create(dstPath)
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-
-	_, err = io.Copy(dst, src)
-	return err
 }
 
 func readTailFile(path string, maxBytes int64) (string, error) {
@@ -727,6 +702,10 @@ func CreateProject(c *gin.Context) {
 	project.FrontendRoute = normalizeRoutePath(project.FrontendRoute, "/")
 	project.ContainerRoute = normalizeRoutePath(project.ContainerRoute, "/api/submit")
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
+	if project.RunMode == models.ProjectRunModeLocal && len(selectedAgentIDs) > 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Built-in local projects cannot bind Agents; switch run mode to docker first"})
+		return
+	}
 	if project.ContainerStatus == "" {
 		project.ContainerStatus = models.ContainerStatusStopped
 	}
@@ -957,6 +936,10 @@ func UpdateProject(c *gin.Context) {
 	project.FrontendRoute = normalizeRoutePath(project.FrontendRoute, "/")
 	project.ContainerRoute = normalizeRoutePath(project.ContainerRoute, "/api/submit")
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
+	if project.RunMode == models.ProjectRunModeLocal && len(selectedAgentIDs) > 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Built-in local projects cannot bind Agents; switch run mode to docker first"})
+		return
+	}
 	project.CreatedBy = ownerID
 
 	if project.ContainerStatus == models.ContainerStatusRunning && oldRunMode != project.RunMode {
@@ -964,11 +947,16 @@ func UpdateProject(c *gin.Context) {
 		return
 	}
 	if oldRunMode != project.RunMode {
-		project.BuildStatus = models.BuildStatusPending
 		project.TaskID = ""
 		project.DockerImage = ""
 		project.ContainerCode = ""
-		project.ContainerLog = "执行方式已切换，请重新构建或生成运行代码"
+		if project.RunMode == models.ProjectRunModeLocal {
+			project.BuildStatus = models.BuildStatusSuccess
+			project.ContainerLog = "已切换为内置运行模式，无需构建镜像，可直接启动"
+		} else {
+			project.BuildStatus = models.BuildStatusPending
+			project.ContainerLog = "已切换为 Docker 运行模式，请重新构建镜像"
+		}
 	}
 
 	project.DeploymentRevision++
@@ -1016,13 +1004,24 @@ func DeleteProject(c *gin.Context) {
 	// 2. Delete Docker images
 	// 3. Delete HTML files
 	// 4. Delete associated credentials and messages
-	if pid, ok := parseLocalContainerPID(project.ContainerID); ok {
+	if platform.IsNativeProjectRunning(project.ID) || platform.IsNativeContainerID(project.ContainerID) || strings.HasPrefix(project.ContainerID, localContainerIDPrefix) {
+		if err := platform.StopLocalProject(&project); err != nil {
+			log.Printf("[DeleteProject] WARNING: failed to stop built-in runtime: %v", err)
+		}
+	} else if pid, ok := parseLocalContainerPID(project.ContainerID); ok {
 		if err := utils.StopLocalProcess(pid); err != nil {
-			log.Printf("[DeleteProject] WARNING: failed to stop local Flask process %d: %v", pid, err)
+			log.Printf("[DeleteProject] WARNING: failed to stop local process %d: %v", pid, err)
+		}
+	} else if normalizedProjectRunMode(project.RunMode) == models.ProjectRunModeDocker || project.ContainerID != "" {
+		if err := platform.RemoveDockerProjectContainer(&project); err != nil {
+			log.Printf("[DeleteProject] WARNING: failed to remove Docker container: %v", err)
 		}
 	}
 	if err := os.RemoveAll(localProjectAppDir(project.ID)); err != nil {
 		log.Printf("[DeleteProject] WARNING: failed to remove local app directory: %v", err)
+	}
+	if err := os.RemoveAll(platform.DockerProjectRuntimeDir(project.ID)); err != nil {
+		log.Printf("[DeleteProject] WARNING: failed to remove Docker project runtime directory: %v", err)
 	}
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
@@ -1072,7 +1071,7 @@ func BuildProject(c *gin.Context) {
 
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
 	if project.RunMode == models.ProjectRunModeLocal && project.ContainerStatus == models.ContainerStatusRunning {
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "本地 Flask 正在运行，请先停止后再重新生成代码。"})
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "内置运行正在运行，无需构建；如需重新加载页面请直接重启项目。"})
 		return
 	}
 
@@ -1094,291 +1093,39 @@ func BuildProject(c *gin.Context) {
 		return
 	}
 
-	// Local Flask: regenerate the runtime directory in the background.
+	// Built-in Go runtime does not need Flask code generation or a Docker image;
+	// validate that the landing HTML exists and renders cleanly.
+	if _, err := os.Stat(project.HtmlFilePath); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "HTML file not found: " + err.Error()})
+		return
+	}
+	if _, err := utils.RenderProjectHTMLFile(project.HtmlFilePath, platform.ProjectHTMLVars(&project)); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "Failed to render HTML: " + err.Error()})
+		return
+	}
 	taskID := "task_" + strconv.Itoa(int(project.ID)) + "_" + strconv.FormatInt(time.Now().Unix(), 10)
-	project.BuildStatus = models.BuildStatusBuilding
+	project.BuildStatus = models.BuildStatusSuccess
 	project.TaskID = taskID
 	project.DockerImage = ""
+	project.ContainerCode = ""
+	project.ContainerLog = "内置 Go 运行时就绪，无需构建镜像或生成脚本，可直接启动"
 	if err := db.Save(&project).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update project", "details": err.Error()})
 		return
 	}
-	go buildLocalProjectInBackground(db, project.ID, taskID)
+	updateBuildProgress(db, project.ID, 100, "Built-in Go runtime is ready; no build required")
 
 	c.JSON(http.StatusAccepted, gin.H{
-		"status":   "build_started",
+		"status":   "ready",
 		"run_mode": project.RunMode,
 		"task_id":  taskID,
 	})
-}
-
-func buildLocalProjectInBackground(db *gorm.DB, projectID uint, taskID string) {
-	log.Println("[Local Build Background] === Starting local Flask build for project", projectID, "task:", taskID)
-
-	db = config.GetDB()
-	var project models.Project
-	if err := db.Preload("Robots").First(&project, projectID).Error; err != nil {
-		log.Println("[Local Build Background] ERROR: Failed to fetch project:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to fetch project")
-		return
-	}
-
-	project.RunMode = normalizedProjectRunMode(project.RunMode)
-	if project.RunMode != models.ProjectRunModeLocal {
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Project is not configured for local Flask mode")
-		return
-	}
-
-	updateBuildProgress(db, projectID, 20, "Preparing local Flask runtime...")
-	appDir := localProjectAppDir(project.ID)
-	containerCode, err := prepareProjectRuntimeFiles(&project, appDir)
-	if err != nil {
-		log.Println("[Local Build Background] ERROR: Failed to prepare runtime files:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Local Flask build failed: "+err.Error())
-		return
-	}
-
-	updateBuildProgress(db, projectID, 100, "Local Flask runtime generated successfully!")
-
-	updates := map[string]interface{}{
-		"RunMode":       models.ProjectRunModeLocal,
-		"DockerImage":   "",
-		"ContainerCode": containerCode,
-		"ContainerLog":  "本地 Flask 代码已生成\n运行目录: " + appDir,
-		"BuildStatus":   models.BuildStatusSuccess,
-	}
-	if err := db.Model(&models.Project{}).Where("id = ?", projectID).Updates(updates).Error; err != nil {
-		log.Println("[Local Build Background] ERROR: Failed to update project:", err)
-	} else {
-		log.Println("[Local Build Background] ✅ Local Flask runtime generated for project", projectID)
-	}
-}
-
-// buildProjectInBackground runs the build process in the background
-func buildProjectInBackground(db *gorm.DB, projectID uint, taskID string) {
-	log.Println("[Build Background] === Starting Docker build for project", projectID, "task:", taskID)
-
-	// Get a fresh database connection and project data
-	db = config.GetDB()
-	var project models.Project
-	if err := db.Preload("Robots").First(&project, projectID).Error; err != nil {
-		log.Println("[Build Background] ERROR: Failed to fetch project:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to fetch project")
-		return
-	}
-
-	project.FrontendRoute = normalizeRoutePath(project.FrontendRoute, "/")
-	project.ContainerRoute = normalizeRoutePath(project.ContainerRoute, "/api/submit")
-	if err := db.Model(&models.Project{}).Where("id = ?", projectID).Updates(map[string]interface{}{
-		"FrontendRoute":  project.FrontendRoute,
-		"ContainerRoute": project.ContainerRoute,
-	}).Error; err != nil {
-		log.Println("[Build Background] ERROR: Failed to normalize routes:", err)
-	}
-
-	log.Printf("[Build Background] Project: %s, HTML: %s", project.Name, project.HtmlFilePath)
-
-	// Check HTML file exists
-	if project.HtmlFilePath == "" {
-		log.Println("[Build Background] ERROR: No HTML file path")
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "No HTML file uploaded")
-		return
-	}
-
-	if _, err := os.Stat(project.HtmlFilePath); os.IsNotExist(err) {
-		log.Println("[Build Background] ERROR: HTML file does not exist:", project.HtmlFilePath)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "HTML file not found")
-		return
-	}
-
-	// Update progress: 10% - Creating build context
-	updateBuildProgress(db, projectID, 10, "Creating build context...")
-
-	// Create temporary directory
-	tempDir, err := os.MkdirTemp("", "container-build-*")
-	if err != nil {
-		log.Println("[Build Background] ERROR: Failed to create temp dir:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to create build directory")
-		return
-	}
-	defer os.RemoveAll(tempDir)
-
-	log.Println("[Build Background] Created temp directory:", tempDir)
-
-	// Create directory structure
-	templatesDir := filepath.Join(tempDir, "templates")
-	staticDir := filepath.Join(tempDir, "static")
-	if err := os.MkdirAll(templatesDir, 0755); err != nil {
-		log.Println("[Build Background] ERROR: Failed to create templates dir:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to create templates directory")
-		return
-	}
-	if err := os.MkdirAll(staticDir, 0755); err != nil {
-		log.Println("[Build Background] ERROR: Failed to create static dir:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to create static directory")
-		return
-	}
-
-	// Update progress: 20% - Copying HTML file
-	updateBuildProgress(db, projectID, 20, "Copying HTML file...")
-
-	// Write HTML with project placeholders resolved.
-	dstHTML := filepath.Join(templatesDir, "index.html")
-	if err := writeProjectIndexHTML(&project, dstHTML); err != nil {
-		log.Println("[Build Background] ERROR: Failed to write index.html:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to write HTML file")
-		return
-	}
-	log.Println("[Build Background] HTML file written successfully")
-
-	// Update progress: 40% - Generating container code
-	updateBuildProgress(db, projectID, 40, "Generating container application code...")
-
-	// Prepare robot configs
-	robotConfigs := make([]utils.RobotConfig, len(project.Robots))
-	for i, robot := range project.Robots {
-		robotConfigs[i] = utils.RobotConfig{
-			ID:      robot.ID,
-			Webhook: robot.Webhook,
-			Type:    string(robot.RobotType),
-			Secret:  robot.Secret,
-			Locale:  robot.Locale,
-		}
-	}
-
-	// Get container secret from configuration
-	containerSecret := config.ContainerSecret()
-	if containerSecret == "" {
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "CONTAINER_SECRET is not configured")
-		return
-	}
-
-	// Generate container application code
-	containerCode := utils.GenerateContainerCode(
-		project.Name,
-		project.ID,
-		project.FrontendRoute,
-		project.ContainerRoute,
-		project.LoginURL,
-		containerSecret,
-		robotConfigs,
-	)
-
-	// Save container application code to file
-	appPath := filepath.Join(tempDir, "app.py")
-	if err := os.WriteFile(appPath, []byte(containerCode), 0644); err != nil {
-		log.Println("[Build Background] ERROR: Failed to write app.py:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to write container code")
-		return
-	}
-	log.Println("[Build Background] Container code generated successfully")
-
-	// Update progress: 50% - Creating Dockerfile and requirements
-	updateBuildProgress(db, projectID, 50, "Creating Dockerfile and requirements...")
-
-	// Create requirements.txt
-	requirementsPath := filepath.Join(tempDir, "requirements.txt")
-	if err := os.WriteFile(requirementsPath, []byte(flaskRequirementsContent), 0644); err != nil {
-		log.Println("[Build Background] ERROR: Failed to write requirements.txt:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to create requirements.txt")
-		return
-	}
-
-	// Create Dockerfile
-	dockerfileContent := fmt.Sprintf(`FROM %s
-WORKDIR /app
-COPY . /app
-RUN pip install -i https://mirrors.aliyun.com/pypi/simple -r requirements.txt
-EXPOSE 5000
-CMD ["python", "app.py"]
-`, utils.RequiredProjectBaseImage)
-	if err := os.WriteFile(filepath.Join(tempDir, "Dockerfile"), []byte(dockerfileContent), 0644); err != nil {
-		log.Println("[Build Background] ERROR: Failed to write Dockerfile:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to create Dockerfile")
-		return
-	}
-	log.Println("[Build Background] Dockerfile created successfully")
-
-	// Update progress: 60% - Starting Docker build
-	updateBuildProgress(db, projectID, 60, "Building Docker image...")
-
-	// Initialize Docker client
-	dockerClient, err := utils.NewDockerClient()
-	if err != nil {
-		log.Println("[Build Background] ERROR: Failed to create Docker client:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Failed to connect to Docker. Please ensure Docker is running.")
-		return
-	}
-
-	// List files in tempDir for debugging
-	log.Println("[Build Background] Files in build context:")
-	filepath.Walk(tempDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		relPath, _ := filepath.Rel(tempDir, path)
-		log.Printf("[Build Background]   %s", relPath)
-		return nil
-	})
-
-	// Verify Dockerfile exists
-	if _, err := os.Stat(filepath.Join(tempDir, "Dockerfile")); os.IsNotExist(err) {
-		log.Println("[Build Background] ERROR: Dockerfile does not exist")
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Dockerfile not found")
-		return
-	} else {
-		log.Println("[Build Background] Dockerfile verified")
-	}
-
-	// Build Docker image
-	imageName := buildDockerImageName(project.ID, project.Name, time.Now())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	log.Println("[Build Background] Starting Docker build for image:", imageName)
-	if err := dockerClient.BuildImage(ctx, tempDir, imageName); err != nil {
-		log.Println("[Build Background] ERROR: Docker build failed:", err)
-		updateBuildStatus(db, projectID, models.BuildStatusFailed, "Docker build failed: "+err.Error())
-		return
-	}
-
-	// Update progress: 100% - Build complete
-	updateBuildProgress(db, projectID, 100, "Build completed successfully!")
-
-	// Update project with success status
-	updates := map[string]interface{}{
-		"DockerImage":   imageName,
-		"ContainerCode": containerCode,
-		"BuildStatus":   models.BuildStatusSuccess,
-	}
-
-	if err := db.Model(&models.Project{}).Where("id = ?", projectID).Updates(updates).Error; err != nil {
-		log.Println("[Build Background] ERROR: Failed to update project:", err)
-	} else {
-		log.Println("[Build Background] ✅ Build completed successfully for project", projectID)
-		log.Println("[Build Background] Docker image:", imageName)
-	}
-}
-
-func buildDockerImageName(projectID uint, projectName string, builtAt time.Time) string {
-	return fmt.Sprintf("%d-%s-%s", projectID, strings.TrimSpace(projectName), builtAt.Format("20060102150405"))
 }
 
 // updateBuildProgress updates build progress
 func updateBuildProgress(db *gorm.DB, projectID uint, progress int, status string) {
 	log.Printf("[Build Background] Progress: %d%% - %s", progress, status)
 	// TODO: Store progress in a separate table or use Redis for real-time updates
-}
-
-// updateBuildStatus updates build status and saves to database
-func updateBuildStatus(db *gorm.DB, projectID uint, status models.BuildStatus, message string) {
-	updates := map[string]interface{}{
-		"BuildStatus":  status,
-		"ContainerLog": message,
-	}
-	if err := db.Model(&models.Project{}).Where("id = ?", projectID).Updates(updates).Error; err != nil {
-		log.Println("[Build Background] ERROR: Failed to update build status:", err)
-	}
 }
 
 // BuildStatus retrieves the build status of a project
@@ -1437,7 +1184,7 @@ func BuildStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
-// StartLocalFlask generates the Flask runtime files and starts them as a local Python process.
+// StartLocalFlask starts the built-in Go runtime for a local-mode project.
 func StartLocalFlask(c *gin.Context) {
 	id := c.Param("id")
 	db := config.GetDB()
@@ -1456,7 +1203,6 @@ func StartLocalFlask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "该项目配置为 Docker 运行，请使用容器启动。"})
 		return
 	}
-
 	if project.Port == 0 {
 		project.Port = 8080
 	}
@@ -1465,86 +1211,45 @@ func StartLocalFlask(c *gin.Context) {
 		return
 	}
 
-	if project.ContainerStatus == models.ContainerStatusRunning && project.ContainerID != "" {
-		if _, ok := parseLocalContainerPID(project.ContainerID); ok {
-			c.JSON(http.StatusOK, gin.H{
-				"status":       "already_running",
-				"run_mode":     "local",
-				"container_id": project.ContainerID,
-				"port":         project.Port,
-				"url":          projectServiceURL(c, project),
-			})
-			return
-		}
-
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "Docker 容器正在运行，请先停止后再启动本地 Flask。"})
+	if platform.IsNativeProjectRunning(project.ID) {
+		c.JSON(http.StatusOK, gin.H{
+			"status":       "already_running",
+			"run_mode":     "local",
+			"container_id": project.ContainerID,
+			"port":         project.Port,
+			"url":          projectServiceURL(c, project),
+		})
 		return
 	}
-
+	if project.ContainerStatus == models.ContainerStatusRunning && project.ContainerID != "" && !platform.IsNativeContainerID(project.ContainerID) && !strings.HasPrefix(project.ContainerID, localContainerIDPrefix) {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "Docker 容器正在运行，请先停止后再启动内置运行。"})
+		return
+	}
 	if project.ContainerStatus == models.ContainerStatusStarting || project.ContainerStatus == models.ContainerStatusStopping {
 		c.JSON(http.StatusConflict, gin.H{"status": "busy", "msg": "项目正在启动或停止，请稍后再试。"})
 		return
 	}
-
 	if project.UseHTTPS && !hasProjectSSLCert(project) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "已启用SSL，但项目未配置证书和私钥文件。"})
 		return
 	}
 
-	project.ContainerStatus = models.ContainerStatusStarting
-	project.ContainerLog = "正在准备本地 Flask 运行目录..."
-	if err := db.Save(&project).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "更新项目状态失败"})
-		return
-	}
-
-	appDir := localProjectAppDir(project.ID)
-	containerCode, err := prepareProjectRuntimeFiles(&project, appDir)
+	result, err := platform.StartLocalProject(&project, requestBackendBaseURL(c))
 	if err != nil {
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerLog = "本地 Flask 准备失败: " + err.Error()
-		project.BuildStatus = models.BuildStatusFailed
-		db.Save(&project)
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": project.ContainerLog})
+		status := http.StatusInternalServerError
+		var localErr *platform.LocalProjectError
+		if errors.As(err, &localErr) {
+			status = localErr.Status
+		}
+		c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
 		return
 	}
-
-	project.ContainerCode = containerCode
-	project.BuildStatus = models.BuildStatusSuccess
-	project.ContainerLog = "本地 Flask 运行目录已生成，正在启动..."
-	if err := db.Save(&project).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "保存本地 Flask 代码失败"})
-		return
+	status := "started"
+	if result.AlreadyRunning {
+		status = "already_running"
 	}
-
-	process, err := utils.StartLocalFlaskApp(utils.LocalFlaskConfig{
-		AppDir:         appDir,
-		LogPath:        localProjectLogPath(project.ID),
-		Port:           project.Port,
-		BackendBaseURL: requestBackendBaseURL(c),
-		UseHTTPS:       project.UseHTTPS,
-		SSLCertPath:    project.SSLCertPath,
-		SSLKeyPath:     project.SSLKeyPath,
-	})
-	if err != nil {
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerID = ""
-		project.ContainerLog = fmt.Sprintf("本地 Flask 启动失败: %s\n运行目录: %s", err.Error(), appDir)
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-
-	project.ContainerStatus = models.ContainerStatusRunning
-	project.ContainerID = makeLocalContainerID(process.PID)
-	project.ContainerLog = fmt.Sprintf("本地 Flask 已启动\n进程ID: %d\n运行目录: %s\nPython: %s", process.PID, appDir, process.PythonPath)
-	if err := db.Save(&project).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "保存本地 Flask 启动状态失败"})
-		return
-	}
-
 	c.JSON(http.StatusOK, gin.H{
-		"status":       "started",
+		"status":       status,
 		"run_mode":     "local",
 		"container_id": project.ContainerID,
 		"port":         project.Port,
@@ -1552,7 +1257,7 @@ func StartLocalFlask(c *gin.Context) {
 	})
 }
 
-// StopLocalFlask stops a local Flask process for a project.
+// StopLocalFlask stops the built-in runtime for a project.
 func StopLocalFlask(c *gin.Context) {
 	id := c.Param("id")
 	db := config.GetDB()
@@ -1566,17 +1271,22 @@ func StopLocalFlask(c *gin.Context) {
 		return
 	}
 
-	pid, ok := parseLocalContainerPID(project.ContainerID)
-	if !ok {
+	_, legacyPID := parseLocalContainerPID(project.ContainerID)
+	isLocal := platform.IsNativeContainerID(project.ContainerID) || platform.IsNativeProjectRunning(project.ID) || legacyPID || normalizedProjectRunMode(project.RunMode) == models.ProjectRunModeLocal
+	if !isLocal {
 		if project.ContainerStatus != models.ContainerStatusRunning {
 			c.JSON(http.StatusBadRequest, gin.H{"status": "already_stopped", "msg": "该项目已停止"})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "当前运行的不是本地 Flask 进程，请使用容器停止操作。"})
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "当前运行的不是本地内置服务，请使用容器停止操作。"})
+		return
+	}
+	if project.ContainerStatus != models.ContainerStatusRunning && !platform.IsNativeProjectRunning(project.ID) && !legacyPID {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "already_stopped", "msg": "该项目已停止"})
 		return
 	}
 
-	if err := stopLocalFlaskProject(db, &project, pid); err != nil {
+	if err := platform.StopLocalProject(&project); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": err.Error()})
 		return
 	}
@@ -1584,17 +1294,17 @@ func StopLocalFlask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":   "stopped",
 		"run_mode": "local",
-		"msg":      "本地 Flask 服务已停止",
+		"msg":      "内置运行服务已停止",
 	})
 }
 
-// RestartLocalFlask restarts the local Flask process for a project.
+// RestartLocalFlask restarts the built-in runtime for a local-mode project.
 func RestartLocalFlask(c *gin.Context) {
 	id := c.Param("id")
 	db := config.GetDB()
 
 	var project models.Project
-	if err := db.First(&project, id).Error; err != nil {
+	if err := db.Preload("Robots").First(&project, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Project not found"})
 		return
 	}
@@ -1606,45 +1316,31 @@ func RestartLocalFlask(c *gin.Context) {
 		return
 	}
 
-	if pid, ok := parseLocalContainerPID(project.ContainerID); ok {
-		if err := stopLocalFlaskProject(db, &project, pid); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": err.Error()})
-			return
+	if err := platform.RestartLocalProject(&project); err != nil {
+		status := http.StatusInternalServerError
+		var localErr *platform.LocalProjectError
+		if errors.As(err, &localErr) {
+			status = localErr.Status
 		}
+		c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
+		return
 	}
 
-	StartLocalFlask(c)
+	c.JSON(http.StatusOK, gin.H{
+		"status":       "started",
+		"run_mode":     "local",
+		"container_id": project.ContainerID,
+		"port":         project.Port,
+		"url":          projectServiceURL(c, project),
+	})
 }
 
-func stopLocalFlaskProject(db *gorm.DB, project *models.Project, pid int) error {
-	project.ContainerStatus = models.ContainerStatusStopping
-	project.ContainerLog = "正在停止本地 Flask 服务..."
-	if err := db.Save(project).Error; err != nil {
-		return fmt.Errorf("更新项目状态失败")
-	}
-
-	if err := utils.StopLocalProcess(pid); err != nil {
-		project.ContainerLog = "本地 Flask 停止时返回错误: " + err.Error()
-	} else {
-		project.ContainerLog = fmt.Sprintf("本地 Flask 已停止\n进程ID: %d", pid)
-	}
-
-	project.ContainerStatus = models.ContainerStatusStopped
-	project.ContainerID = ""
-	if err := db.Save(project).Error; err != nil {
-		return fmt.Errorf("保存项目停止状态失败")
-	}
-
-	return nil
-}
-
-// StartContainer starts the generated container for a project
+// StartContainer starts the shared runtime container for a Docker-mode project.
 func StartContainer(c *gin.Context) {
 	id := c.Param("id")
 	log.Printf("[StartContainer] Starting container for project ID: %s", id)
 
 	db := config.GetDB()
-
 	var project models.Project
 	if err := db.First(&project, id).Error; err != nil {
 		log.Printf("[StartContainer] ERROR: Project not found: %v", err)
@@ -1655,214 +1351,90 @@ func StartContainer(c *gin.Context) {
 		return
 	}
 
-	log.Printf("[StartContainer] Project: %s, BuildStatus: %s, DockerImage: %s",
-		project.Name, project.BuildStatus, project.DockerImage)
-
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
 	if project.RunMode != models.ProjectRunModeDocker {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "该项目配置为本地 Flask 运行，请使用本地启动。"})
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "该项目配置为本地内置运行，请使用本地启动。"})
+		return
+	}
+	if (platform.IsNativeProjectRunning(project.ID) || platform.IsNativeContainerID(project.ContainerID) || parseLocalContainerPIDOK(project.ContainerID)) && project.ContainerStatus == models.ContainerStatusRunning {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "内置运行服务正在运行，请先停止后再启动 Docker 容器。"})
 		return
 	}
 
-	if _, ok := parseLocalContainerPID(project.ContainerID); ok && project.ContainerStatus == models.ContainerStatusRunning {
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "本地 Flask 服务正在运行，请先停止后再启动 Docker 容器。"})
-		return
-	}
-
-	if project.BuildStatus != models.BuildStatusSuccess || project.DockerImage == "" {
-		log.Printf("[StartContainer] ERROR: Project not built successfully")
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "项目尚未成功构建，请先构建镜像。"})
-		return
-	}
-	if project.UseHTTPS && !hasProjectSSLCert(project) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "已启用SSL，但项目未配置证书和私钥文件。"})
-		return
-	}
-	if err := platform.ValidatePublicPort(project.Port); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": err.Error()})
-		return
-	}
-
-	// Initialize Docker client
-	log.Printf("[StartContainer] Connecting to Docker...")
-	dockerClient, err := utils.NewDockerClient()
+	result, err := platform.StartLocalDockerProject(&project)
 	if err != nil {
-		log.Printf("[StartContainer] ERROR: Failed to connect to Docker: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "Failed to connect to Docker: " + err.Error()})
-		return
-	}
-	log.Printf("[StartContainer] Docker client connected")
-
-	// Update status to starting
-	project.ContainerStatus = models.ContainerStatusStarting
-	project.ContainerLog = "正在启动容器..."
-	if err := db.Save(&project).Error; err != nil {
-		log.Printf("[StartContainer] ERROR: Failed to update status: %v", err)
-	}
-	log.Printf("[StartContainer] Status updated to: %s", project.ContainerStatus)
-
-	// Create container
-	log.Printf("[StartContainer] Creating container with image: %s, port: %d", project.DockerImage, project.Port)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	containerID, err := dockerClient.CreateContainer(ctx, project.DockerImage, int(project.Port), project.ID, project.UseHTTPS, project.SSLCertPath, project.SSLKeyPath)
-	if err != nil {
-		log.Printf("[StartContainer] ERROR: Failed to create container: %v", err)
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerLog = "创建容器失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-	log.Printf("[StartContainer] Container created with ID: %s", containerID)
-
-	// Start container
-	log.Printf("[StartContainer] Starting container %s...", containerID)
-	if err := dockerClient.StartContainer(ctx, containerID); err != nil {
-		log.Printf("[StartContainer] ERROR: Failed to start container: %v", err)
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerLog = "启动容器失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-	log.Printf("[StartContainer] Container started successfully")
-
-	// Update project status
-	project.ContainerStatus = models.ContainerStatusRunning
-	project.ContainerLog = "容器已成功启动"
-	project.ContainerID = containerID
-	if err := db.Save(&project).Error; err != nil {
-		log.Printf("[StartContainer] ERROR: Failed to save project: %v", err)
-	}
-
-	host := c.Request.Host
-	if len(host) > 0 {
-		// Extract host without port
-		for i, r := range host {
-			if r == ':' {
-				host = host[:i]
-				break
-			}
+		status := http.StatusInternalServerError
+		var localErr *platform.LocalProjectError
+		if errors.As(err, &localErr) {
+			status = localErr.Status
 		}
+		c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
+		return
+	}
+	if result.AlreadyRunning {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "Docker 容器已在运行。"})
+		return
 	}
 
-	log.Printf("[StartContainer] Returning success response")
+	host := hostOnly(c.Request.Host)
 	c.JSON(http.StatusOK, gin.H{
 		"status":       "started",
-		"container_id": containerID,
+		"container_id": result.ContainerID,
 		"port":         project.Port,
 		"url":          "http://" + host + ":" + strconv.Itoa(int(project.Port)),
 	})
 }
 
-// StopContainer stops the generated container for a project
+// StopContainer stops the generated container for a project.
 func StopContainer(c *gin.Context) {
 	id := c.Param("id")
 	log.Printf("[StopContainer] Stopping container for project ID: %s", id)
 
 	db := config.GetDB()
-
 	var project models.Project
 	if err := db.First(&project, id).Error; err != nil {
-		log.Printf("[StopContainer] ERROR: Project not found: %v", err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "Project not found"})
 		return
 	}
 	if !ensureProjectAccess(c, project) {
 		return
 	}
-
-	log.Printf("[StopContainer] Project: %s, ContainerStatus: %s, ContainerID: %s",
-		project.Name, project.ContainerStatus, project.ContainerID)
-
 	if project.ContainerStatus != models.ContainerStatusRunning {
-		log.Printf("[StopContainer] Project is not running")
 		c.JSON(http.StatusBadRequest, gin.H{"status": "already_stopped", "msg": "该项目已停止"})
 		return
 	}
-
-	if pid, ok := parseLocalContainerPID(project.ContainerID); ok {
-		if err := stopLocalFlaskProject(db, &project, pid); err != nil {
+	if platform.IsNativeProjectRunning(project.ID) || platform.IsNativeContainerID(project.ContainerID) || parseLocalContainerPIDOK(project.ContainerID) || normalizedProjectRunMode(project.RunMode) == models.ProjectRunModeLocal {
+		if err := platform.StopLocalProject(&project); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"status":   "stopped",
 			"run_mode": "local",
-			"msg":      "本地 Flask 服务已停止",
+			"msg":      "内置运行服务已停止",
 		})
 		return
 	}
-
 	if project.ContainerID == "" {
-		log.Printf("[StopContainer] ERROR: No container ID found for project")
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "未找到容器ID"})
 		return
 	}
-
-	// Update status to stopping
-	project.ContainerStatus = models.ContainerStatusStopping
-	project.ContainerLog = "正在停止容器..."
-	if err := db.Save(&project).Error; err != nil {
-		log.Printf("[StopContainer] ERROR: Failed to update status: %v", err)
-	}
-	log.Printf("[StopContainer] Status updated to: %s", project.ContainerStatus)
-
-	// Initialize Docker client
-	log.Printf("[StopContainer] Connecting to Docker...")
-	dockerClient, err := utils.NewDockerClient()
-	if err != nil {
-		log.Printf("[StopContainer] ERROR: Failed to connect to Docker: %v", err)
-		project.ContainerStatus = models.ContainerStatusRunning
-		project.ContainerLog = "连接Docker失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
+	if err := platform.StopLocalDockerProject(&project); err != nil {
+		status := http.StatusInternalServerError
+		var localErr *platform.LocalProjectError
+		if errors.As(err, &localErr) {
+			status = localErr.Status
+		}
+		c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
 		return
 	}
-	log.Printf("[StopContainer] Docker client connected")
-
-	// Stop container
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	log.Printf("[StopContainer] Stopping container %s...", project.ContainerID)
-	if err := dockerClient.StopContainer(ctx, project.ContainerID); err != nil {
-		log.Printf("[StopContainer] ERROR: Failed to stop container: %v", err)
-		project.ContainerStatus = models.ContainerStatusRunning
-		project.ContainerLog = "停止容器失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-	log.Printf("[StopContainer] Container stopped successfully")
-
-	// Remove container
-	log.Printf("[StopContainer] Removing container %s...", project.ContainerID)
-	if err := dockerClient.RemoveContainer(ctx, project.ContainerID); err != nil {
-		log.Printf("[StopContainer] WARNING: Failed to remove container: %v", err)
-		// Continue even if removal fails, as container is stopped
-	} else {
-		log.Printf("[StopContainer] Container removed successfully")
-	}
-
-	// Update project status
-	project.ContainerStatus = models.ContainerStatusStopped
-	project.ContainerLog = "容器已成功停止并移除"
-	project.ContainerID = ""
-	if err := db.Save(&project).Error; err != nil {
-		log.Printf("[StopContainer] ERROR: Failed to save project: %v", err)
-	}
-
-	log.Printf("[StopContainer] Returning success response")
 	c.JSON(http.StatusOK, gin.H{
 		"status": "stopped",
 		"msg":    "容器已成功停止并移除",
 	})
 }
 
-// RestartContainer restarts the generated container for a project
+// RestartContainer restarts the generated container for a project.
 func RestartContainer(c *gin.Context) {
 	id := c.Param("id")
 	db := config.GetDB()
@@ -1875,100 +1447,59 @@ func RestartContainer(c *gin.Context) {
 	if !ensureProjectAccess(c, project) {
 		return
 	}
-
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
 	if project.RunMode != models.ProjectRunModeDocker {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "该项目配置为本地 Flask 运行，请使用本地重启。"})
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "该项目配置为本地内置运行，请使用本地重启。"})
 		return
 	}
-
-	if _, ok := parseLocalContainerPID(project.ContainerID); ok && project.ContainerStatus == models.ContainerStatusRunning {
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "本地 Flask 服务正在运行，请先停止后再重启 Docker 容器。"})
+	if (platform.IsNativeProjectRunning(project.ID) || platform.IsNativeContainerID(project.ContainerID) || parseLocalContainerPIDOK(project.ContainerID)) && project.ContainerStatus == models.ContainerStatusRunning {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "msg": "内置运行服务正在运行，请先停止后再重启 Docker 容器。"})
 		return
 	}
-
-	if project.BuildStatus != models.BuildStatusSuccess || project.DockerImage == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "项目尚未成功构建，请先构建镜像。"})
-		return
-	}
-	if project.UseHTTPS && !hasProjectSSLCert(project) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": "已启用SSL，但项目未配置证书和私钥文件。"})
-		return
-	}
-	if err := platform.ValidatePublicPort(project.Port); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "msg": err.Error()})
-		return
-	}
-
-	dockerClient, err := utils.NewDockerClient()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "Failed to connect to Docker: " + err.Error()})
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	if project.ContainerID != "" {
-		if err := dockerClient.StopContainer(ctx, project.ContainerID); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "停止容器失败: " + err.Error()})
-			return
-		}
-		if err := dockerClient.RemoveContainer(ctx, project.ContainerID); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "移除容器失败: " + err.Error()})
+	if project.ContainerID != "" && project.ContainerStatus == models.ContainerStatusRunning {
+		if err := platform.StopLocalDockerProject(&project); err != nil {
+			status := http.StatusInternalServerError
+			var localErr *platform.LocalProjectError
+			if errors.As(err, &localErr) {
+				status = localErr.Status
+			}
+			c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
 			return
 		}
 	}
-
-	project.ContainerStatus = models.ContainerStatusStarting
-	project.ContainerLog = "正在重启容器..."
 	project.ContainerID = ""
+	project.ContainerStatus = models.ContainerStatusStopped
 	if err := db.Save(&project).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "更新项目状态失败"})
 		return
 	}
 
-	containerID, err := dockerClient.CreateContainer(ctx, project.DockerImage, int(project.Port), project.ID, project.UseHTTPS, project.SSLCertPath, project.SSLKeyPath)
+	result, err := platform.StartLocalDockerProject(&project)
 	if err != nil {
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerLog = "创建容器失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-
-	if err := dockerClient.StartContainer(ctx, containerID); err != nil {
-		project.ContainerStatus = models.ContainerStatusStopped
-		project.ContainerLog = "启动容器失败: " + err.Error()
-		db.Save(&project)
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": project.ContainerLog})
-		return
-	}
-
-	project.ContainerStatus = models.ContainerStatusRunning
-	project.ContainerLog = "容器已成功重启"
-	project.ContainerID = containerID
-	if err := db.Save(&project).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "msg": "保存项目状态失败"})
-		return
-	}
-
-	host := c.Request.Host
-	if len(host) > 0 {
-		for i, r := range host {
-			if r == ':' {
-				host = host[:i]
-				break
-			}
+		status := http.StatusInternalServerError
+		var localErr *platform.LocalProjectError
+		if errors.As(err, &localErr) {
+			status = localErr.Status
 		}
+		c.JSON(status, gin.H{"status": "error", "msg": err.Error()})
+		return
 	}
-
+	host := hostOnly(c.Request.Host)
 	c.JSON(http.StatusOK, gin.H{
 		"status":       "started",
-		"container_id": containerID,
+		"container_id": result.ContainerID,
 		"port":         project.Port,
 		"url":          "http://" + host + ":" + strconv.Itoa(int(project.Port)),
 	})
+}
+
+func hostOnly(host string) string {
+	for i, r := range host {
+		if r == ':' {
+			return host[:i]
+		}
+	}
+	return host
 }
 
 type projectHTTPProbeResult struct {
@@ -2096,11 +1627,14 @@ func dockerStatusToContainerStatus(status string) models.ContainerStatus {
 
 func inspectProjectRuntime(ctx context.Context, project models.Project) (bool, models.ContainerStatus, string, error) {
 	project.RunMode = normalizedProjectRunMode(project.RunMode)
-	if project.RunMode == models.ProjectRunModeLocal || strings.HasPrefix(project.ContainerID, localContainerIDPrefix) {
-		if utils.IsTCPPortOpen("127.0.0.1", project.Port, 800*time.Millisecond) {
-			return true, models.ContainerStatusRunning, fmt.Sprintf("Local Flask port %d is open", project.Port), nil
+	if project.RunMode == models.ProjectRunModeLocal || platform.IsNativeContainerID(project.ContainerID) || strings.HasPrefix(project.ContainerID, localContainerIDPrefix) {
+		if platform.IsNativeProjectRunning(project.ID) {
+			return true, models.ContainerStatusRunning, fmt.Sprintf("Built-in runtime is running on port %d", project.Port), nil
 		}
-		return false, models.ContainerStatusStopped, fmt.Sprintf("Local Flask port %d is closed", project.Port), nil
+		if parseLocalContainerPIDOK(project.ContainerID) && utils.IsTCPPortOpen("127.0.0.1", project.Port, 800*time.Millisecond) {
+			return true, models.ContainerStatusRunning, fmt.Sprintf("Legacy local runtime port %d is open", project.Port), nil
+		}
+		return false, models.ContainerStatusStopped, fmt.Sprintf("Built-in runtime on port %d is stopped", project.Port), nil
 	}
 
 	if strings.TrimSpace(project.ContainerID) == "" {
@@ -2362,11 +1896,9 @@ func ContainerLog(c *gin.Context) {
 		return
 	}
 
-	if pid, ok := parseLocalContainerPID(project.ContainerID); ok || strings.Contains(project.ContainerLog, "本地 Flask") {
-		logContent := "=== Local Flask Logs ===\n"
-		if ok {
-			logContent += "Process ID: " + strconv.Itoa(pid) + "\n"
-		}
+	isDockerContainer := project.ContainerID != "" && !platform.IsNativeContainerID(project.ContainerID) && !parseLocalContainerPIDOK(project.ContainerID)
+	if platform.IsNativeContainerID(project.ContainerID) || platform.IsNativeProjectRunning(project.ID) || parseLocalContainerPIDOK(project.ContainerID) || (normalizedProjectRunMode(project.RunMode) == models.ProjectRunModeLocal && !isDockerContainer) || strings.Contains(project.ContainerLog, "本地 Flask") || strings.Contains(project.ContainerLog, "内置运行") {
+		logContent := "=== Built-in Runtime Logs ===\n"
 		logContent += "Runtime directory: " + localProjectAppDir(project.ID) + "\n"
 		logContent += "Port: " + strconv.Itoa(int(project.Port)) + "\n"
 		logContent += "Status: " + string(project.ContainerStatus) + "\n"
@@ -2374,7 +1906,11 @@ func ContainerLog(c *gin.Context) {
 
 		localLogs, err := readTailFile(localProjectLogPath(project.ID), 64*1024)
 		if err != nil {
-			logContent += "Unable to read Local Flask logs: " + err.Error() + "\n"
+			legacyPath := filepath.Join(localProjectAppDir(project.ID), "flask.log")
+			localLogs, err = readTailFile(legacyPath, 64*1024)
+		}
+		if err != nil {
+			logContent += "Unable to read built-in runtime logs: " + err.Error() + "\n"
 		} else {
 			logContent += localLogs + "\n"
 		}

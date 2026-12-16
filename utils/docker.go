@@ -9,10 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"spearhook/config"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -20,9 +21,24 @@ import (
 	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
+	"spearhook/config"
 )
 
-const RequiredProjectBaseImage = "python:3.9-slim"
+const (
+	// RuntimeImageName is the single shared lightweight Go runtime image used
+	// by every Docker-mode project.
+	RuntimeImageName = "spearhook-runtime:latest"
+	// RequiredProjectBaseImage is kept as a compatibility alias.
+	RequiredProjectBaseImage = RuntimeImageName
+
+	// RuntimeContainerIndexPath is where the rendered landing page is mounted
+	// read-only inside project containers.
+	RuntimeContainerIndexPath = "/app/index.html"
+
+	ContainerLabelManaged     = "spearhook.managed"
+	ContainerLabelProjectID   = "spearhook.project_id"
+	ContainerLabelProjectName = "spearhook.project_name"
+)
 
 // DockerClient wraps of Docker client
 type DockerClient struct {
@@ -172,16 +188,67 @@ func readActiveDockerContextHost(dockerConfigDir, envContext string) string {
 	return ""
 }
 
+// NormalizeDockerArch converts Docker daemon / uname architecture strings
+// (e.g. x86_64, aarch64) to Go-style GOARCH names (e.g. amd64, arm64).
+func NormalizeDockerArch(arch string) string {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "amd64", "x86_64", "x64":
+		return "amd64"
+	case "arm64", "aarch64", "arm64v8":
+		return "arm64"
+	case "386", "i386", "i686", "x86":
+		return "386"
+	case "arm", "armhf", "armv6", "armv6l", "armv7", "armv7l":
+		return "arm"
+	case "ppc64le":
+		return "ppc64le"
+	case "ppc64":
+		return "ppc64"
+	case "s390x":
+		return "s390x"
+	case "riscv64":
+		return "riscv64"
+	default:
+		return strings.ToLower(strings.TrimSpace(arch))
+	}
+}
+
+// DaemonArchitecture returns the normalized CPU architecture (e.g. amd64, arm64)
+// of the target Docker daemon, or empty string if it cannot be determined.
+func (d *DockerClient) DaemonArchitecture(ctx context.Context) string {
+	if d == nil || d.Client == nil {
+		return ""
+	}
+	if ver, err := d.Client.ServerVersion(ctx); err == nil {
+		if arch := NormalizeDockerArch(ver.Arch); arch != "" {
+			return arch
+		}
+	}
+	if info, err := d.Client.Info(ctx); err == nil {
+		if arch := NormalizeDockerArch(info.Architecture); arch != "" {
+			return arch
+		}
+	}
+	return ""
+}
+
 // ImageExists reports whether an image is already available in the local Docker daemon.
 func (d *DockerClient) ImageExists(ctx context.Context, image string) (bool, error) {
-	_, _, err := d.Client.ImageInspectWithRaw(ctx, image)
+	exists, _, err := d.ImageArchitecture(ctx, image)
+	return exists, err
+}
+
+// ImageArchitecture reports whether an image exists in the Docker daemon and
+// returns its normalized architecture (e.g. amd64, arm64).
+func (d *DockerClient) ImageArchitecture(ctx context.Context, image string) (bool, string, error) {
+	inspect, _, err := d.Client.ImageInspectWithRaw(ctx, image)
 	if err == nil {
-		return true, nil
+		return true, NormalizeDockerArch(inspect.Architecture), nil
 	}
 	if errdefs.IsNotFound(err) {
-		return false, nil
+		return false, "", nil
 	}
-	return false, fmt.Errorf("failed to inspect Docker image %s: %w", image, err)
+	return false, "", fmt.Errorf("failed to inspect Docker image %s: %w", image, err)
 }
 
 // PullImage downloads an image and streams Docker's progress to output.
@@ -197,19 +264,88 @@ func (d *DockerClient) PullImage(ctx context.Context, imageRef string, output io
 	return nil
 }
 
-// BuildImage builds a Docker image from a directory
+// BuildImage builds a Docker image from a directory using its Dockerfile.
 func (d *DockerClient) BuildImage(ctx context.Context, buildContext string, imageName string) error {
-	// Create tar archive from build context
-	archive, err := createBuildContext(buildContext)
+	dockerfileBytes, err := os.ReadFile(filepath.Join(buildContext, "Dockerfile"))
 	if err != nil {
-		return fmt.Errorf("failed to create build context archive: %w", err)
+		return fmt.Errorf("failed to read Dockerfile: %w", err)
 	}
-	defer os.Remove(archive.Name())
+	files := map[string][]byte{}
+	err = filepath.WalkDir(buildContext, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(buildContext, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "Dockerfile" {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[rel] = content
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to read build context: %w", err)
+	}
+	return d.BuildImageFromFiles(ctx, imageName, string(dockerfileBytes), files)
+}
 
-	// Seek to beginning of archive
-	archive.Seek(0, 0)
+// BuildImageFromFiles builds a Docker image from an in-memory file map.
+func (d *DockerClient) BuildImageFromFiles(ctx context.Context, imageName string, dockerfile string, files map[string][]byte) error {
+	var buffer bytes.Buffer
+	tw := tar.NewWriter(&buffer)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 
-	// Build Docker image
+	writeFile := func(name string, content []byte, mode int64) error {
+		header := &tar.Header{
+			Name:    name,
+			Mode:    mode,
+			Size:    int64(len(content)),
+			ModTime: time.Now(),
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		_, err := tw.Write(content)
+		return err
+	}
+
+	if err := writeFile("Dockerfile", []byte(dockerfile), 0644); err != nil {
+		return fmt.Errorf("failed to write Dockerfile to build context: %w", err)
+	}
+	for _, name := range names {
+		mode := int64(0644)
+		if strings.HasSuffix(name, "spearhook-runtime") {
+			mode = 0755
+		}
+		if err := writeFile(name, files[name], mode); err != nil {
+			return fmt.Errorf("failed to write %s to build context: %w", name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("failed to close build context: %w", err)
+	}
+
 	buildOptions := types.ImageBuildOptions{
 		Dockerfile:  "Dockerfile",
 		Tags:        []string{imageName},
@@ -217,96 +353,39 @@ func (d *DockerClient) BuildImage(ctx context.Context, buildContext string, imag
 		ForceRemove: true,
 		NoCache:     false,
 	}
-
-	buildResponse, err := d.Client.ImageBuild(ctx, archive, buildOptions)
+	buildResponse, err := d.Client.ImageBuild(ctx, &buffer, buildOptions)
 	if err != nil {
 		return fmt.Errorf("failed to build image: %w", err)
 	}
 	defer buildResponse.Body.Close()
 
-	// Read and log build output
-	_, err = io.Copy(os.Stdout, buildResponse.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read build output: %w", err)
+	type buildMessage struct {
+		Stream      string `json:"stream"`
+		Error       string `json:"error"`
+		ErrorDetail struct {
+			Message string `json:"message"`
+		} `json:"errorDetail"`
 	}
-
+	decoder := json.NewDecoder(buildResponse.Body)
+	for {
+		var message buildMessage
+		if err := decoder.Decode(&message); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return fmt.Errorf("failed to read build output: %w", err)
+		}
+		if message.Error != "" {
+			return fmt.Errorf("docker build failed: %s", message.Error)
+		}
+		if message.ErrorDetail.Message != "" {
+			return fmt.Errorf("docker build failed: %s", message.ErrorDetail.Message)
+		}
+		if message.Stream != "" {
+			_, _ = io.Copy(io.Discard, strings.NewReader(message.Stream))
+		}
+	}
 	return nil
-}
-
-// createBuildContext creates a tar archive of build context
-func createBuildContext(buildContext string) (*os.File, error) {
-	archive, err := os.CreateTemp("", "docker-build-*.tar")
-	if err != nil {
-		return nil, err
-	}
-
-	tw := tar.NewWriter(archive)
-
-	// Explicitly add each file/directory
-	filesToAdd := []string{
-		"Dockerfile",
-		"app.py",
-		"requirements.txt",
-		"templates",
-		"templates/index.html",
-		"static",
-	}
-
-	for _, fileRelPath := range filesToAdd {
-		fullPath := filepath.Join(buildContext, fileRelPath)
-		fileInfo, err := os.Stat(fullPath)
-		if err != nil {
-			fmt.Printf("[DEBUG] Skipping %s: %v\n", fileRelPath, err)
-			continue
-		}
-
-		// Create tar header
-		header, err := tar.FileInfoHeader(fileInfo, "")
-		if err != nil {
-			fmt.Printf("[DEBUG] Error creating header for %s: %v\n", fileRelPath, err)
-			continue
-		}
-
-		// Ensure forward slashes
-		header.Name = filepath.ToSlash(fileRelPath)
-
-		// Write header
-		if err := tw.WriteHeader(header); err != nil {
-			fmt.Printf("[DEBUG] Error writing header for %s: %v\n", fileRelPath, err)
-			continue
-		}
-
-		// Write file content for regular files
-		if !fileInfo.IsDir() && fileInfo.Mode().IsRegular() {
-			file, err := os.Open(fullPath)
-			if err != nil {
-				fmt.Printf("[DEBUG] Error opening %s: %v\n", fileRelPath, err)
-				continue
-			}
-
-			_, err = io.Copy(tw, file)
-			file.Close()
-
-			if err != nil {
-				fmt.Printf("[DEBUG] Error writing content for %s: %v\n", fileRelPath, err)
-				continue
-			}
-			fmt.Printf("[DEBUG] Added %s to tar\n", fileRelPath)
-		} else {
-			fmt.Printf("[DEBUG] Added directory %s to tar\n", fileRelPath)
-		}
-	}
-
-	// Close tar writer to flush all data
-	if err := tw.Close(); err != nil {
-		os.Remove(archive.Name())
-		return nil, fmt.Errorf("failed to close tar writer: %w", err)
-	}
-
-	// Sync to ensure data is written
-	archive.Sync()
-
-	return archive, nil
 }
 
 func loadContainerHTTPSConfig(useHTTPS bool, hostCertOverride string, hostKeyOverride string) (containerHTTPSConfig, error) {
@@ -356,11 +435,13 @@ func loadContainerHTTPSConfig(useHTTPS bool, hostCertOverride string, hostKeyOve
 
 func (d *DockerClient) removeExistingProjectContainers(ctx context.Context, projectID uint, containerName string) error {
 	expectedNames := map[string]struct{}{
-		fmt.Sprintf("/%s", containerName):           {},
-		fmt.Sprintf("/container-app-%d", projectID): {},
-		fmt.Sprintf("/flask-app-%d", projectID):     {},
+		fmt.Sprintf("/%s", containerName):               {},
+		fmt.Sprintf("/spearhook-project-%d", projectID): {},
+		fmt.Sprintf("/container-app-%d", projectID):     {},
+		fmt.Sprintf("/flask-app-%d", projectID):         {},
 	}
 	projectPrefix := fmt.Sprintf("/%d-", projectID)
+	projectIDLabel := strconv.FormatUint(uint64(projectID), 10)
 
 	containers, err := d.Client.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
@@ -368,11 +449,13 @@ func (d *DockerClient) removeExistingProjectContainers(ctx context.Context, proj
 	}
 
 	for _, existingContainer := range containers {
-		shouldRemove := false
-		for _, existingName := range existingContainer.Names {
-			if _, ok := expectedNames[existingName]; ok || strings.HasPrefix(existingName, projectPrefix) {
-				shouldRemove = true
-				break
+		shouldRemove := existingContainer.Labels[ContainerLabelProjectID] == projectIDLabel
+		if !shouldRemove {
+			for _, existingName := range existingContainer.Names {
+				if _, ok := expectedNames[existingName]; ok || strings.HasPrefix(existingName, projectPrefix) {
+					shouldRemove = true
+					break
+				}
 			}
 		}
 
@@ -380,7 +463,7 @@ func (d *DockerClient) removeExistingProjectContainers(ctx context.Context, proj
 			continue
 		}
 
-		if err := d.Client.ContainerRemove(ctx, existingContainer.ID, container.RemoveOptions{Force: true}); err != nil {
+		if err := d.Client.ContainerRemove(ctx, existingContainer.ID, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("failed to remove existing container %s: %w", existingContainer.ID, err)
 		}
 	}
@@ -388,33 +471,114 @@ func (d *DockerClient) removeExistingProjectContainers(ctx context.Context, proj
 	return nil
 }
 
-// CreateContainer creates a container from an image
-func (d *DockerClient) CreateContainer(ctx context.Context, imageName string, port int, projectID uint, useHTTPS bool, hostCertOverride string, hostKeyOverride string) (string, error) {
-	containerName := imageName
-	httpsConfig, err := loadContainerHTTPSConfig(useHTTPS, hostCertOverride, hostKeyOverride)
+// ProjectContainerConfig describes one project runtime container.
+type ProjectContainerConfig struct {
+	ImageName       string
+	ProjectID       uint
+	ProjectName     string
+	Port            int
+	UseHTTPS        bool
+	HostCertPath    string
+	HostKeyPath     string
+	FrontendRoute   string
+	ContainerRoute  string
+	IndexHTMLPath   string
+	BackendBaseURL  string
+	ContainerSecret string
+}
+
+func normalizeContainerRoute(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	if !strings.HasPrefix(value, "/") {
+		return "/" + value
+	}
+	return value
+}
+
+// ContainerBackendBaseURL is the control-plane origin reachable from project
+// containers. It follows config.ServerPort() instead of a hardcoded port.
+func ContainerBackendBaseURL() string {
+	if override := strings.TrimSpace(os.Getenv("SPEARHOOK_CONTAINER_BACKEND_BASE_URL")); override != "" {
+		return strings.TrimRight(override, "/")
+	}
+	port := config.ServerPort()
+	if port <= 0 {
+		port = 8000
+	}
+	return fmt.Sprintf("http://host.docker.internal:%d", port)
+}
+
+// RemoveProjectContainers stops and removes containers managed for projectID.
+func (d *DockerClient) RemoveProjectContainers(ctx context.Context, projectID uint) error {
+	return d.removeExistingProjectContainers(ctx, projectID, projectContainerName(projectID))
+}
+
+func projectContainerName(projectID uint) string {
+	return fmt.Sprintf("spearhook-project-%d", projectID)
+}
+
+// CreateProjectContainer creates the hardened runtime container for a project.
+func (d *DockerClient) CreateProjectContainer(ctx context.Context, cfg ProjectContainerConfig) (string, error) {
+	imageName := strings.TrimSpace(cfg.ImageName)
+	if imageName == "" {
+		imageName = RuntimeImageName
+	}
+	port := cfg.Port
+	if port <= 0 {
+		port = 8080
+	}
+	containerName := projectContainerName(cfg.ProjectID)
+	httpsConfig, err := loadContainerHTTPSConfig(cfg.UseHTTPS, cfg.HostCertPath, cfg.HostKeyPath)
 	if err != nil {
 		return "", err
 	}
 
 	containerPort := "5000"
 	if httpsConfig.Enabled {
-		containerPort = "443"
+		containerPort = "8443"
 	}
 
-	// Remove current and legacy project containers so the new naming scheme is applied consistently.
-	if err := d.removeExistingProjectContainers(ctx, projectID, containerName); err != nil {
+	if err := d.removeExistingProjectContainers(ctx, cfg.ProjectID, containerName); err != nil {
 		return "", err
 	}
 
-	// Create container
+	backendBaseURL := strings.TrimSpace(cfg.BackendBaseURL)
+	if backendBaseURL == "" {
+		backendBaseURL = ContainerBackendBaseURL()
+	}
+	backendBaseURL = strings.TrimRight(backendBaseURL, "/")
+
+	frontendRoute := normalizeContainerRoute(cfg.FrontendRoute, "/")
+	containerRoute := normalizeContainerRoute(cfg.ContainerRoute, "/api/submit")
+
 	containerEnv := []string{
-		"BACKEND_BASE_URL=http://host.docker.internal:8000",
+		fmt.Sprintf("PROJECT_ID=%d", cfg.ProjectID),
+		fmt.Sprintf("PROJECT_NAME=%s", cfg.ProjectName),
+		fmt.Sprintf("FRONTEND_ROUTE=%s", frontendRoute),
+		fmt.Sprintf("CONTAINER_ROUTE=%s", containerRoute),
+		"BACKEND_BASE_URL=" + backendBaseURL,
+		"CONTAINER_SECRET=" + cfg.ContainerSecret,
 		fmt.Sprintf("USE_HTTPS=%t", httpsConfig.Enabled),
 		fmt.Sprintf("CONTAINER_SSL_CERT_PATH=%s", httpsConfig.ContainerCertPath),
 		fmt.Sprintf("CONTAINER_SSL_KEY_PATH=%s", httpsConfig.ContainerKeyPath),
+		"INDEX_HTML_PATH=" + RuntimeContainerIndexPath,
+		"PORT=" + containerPort,
 	}
 
 	binds := []string{}
+	if strings.TrimSpace(cfg.IndexHTMLPath) != "" {
+		absIndexPath, err := filepath.Abs(cfg.IndexHTMLPath)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve rendered index.html path: %w", err)
+		}
+		if _, err := os.Stat(absIndexPath); err != nil {
+			return "", fmt.Errorf("rendered index.html is not accessible: %w", err)
+		}
+		binds = append(binds, fmt.Sprintf("%s:%s:ro", absIndexPath, RuntimeContainerIndexPath))
+	}
 	if httpsConfig.Enabled {
 		binds = append(binds,
 			fmt.Sprintf("%s:%s:ro", httpsConfig.HostCertPath, httpsConfig.ContainerCertPath),
@@ -422,11 +586,32 @@ func (d *DockerClient) CreateContainer(ctx context.Context, imageName string, po
 		)
 	}
 
+	scheme := "http"
+	if httpsConfig.Enabled {
+		scheme = "https"
+	}
+	healthcheckURL := fmt.Sprintf("%s://127.0.0.1:%s/_fp_health", scheme, containerPort)
+	pidsLimit := int64(128)
+
 	resp, err := d.Client.ContainerCreate(ctx, &container.Config{
-		Image: imageName,
-		Env:   containerEnv,
+		Image:      imageName,
+		User:       "65534:65534",
+		Env:        containerEnv,
+		WorkingDir: "/app",
 		ExposedPorts: nat.PortSet{
 			nat.Port(fmt.Sprintf("%s/tcp", containerPort)): struct{}{},
+		},
+		Labels: map[string]string{
+			ContainerLabelManaged:     "true",
+			ContainerLabelProjectID:   strconv.FormatUint(uint64(cfg.ProjectID), 10),
+			ContainerLabelProjectName: cfg.ProjectName,
+		},
+		Healthcheck: &container.HealthConfig{
+			Test:        []string{"CMD", "/spearhook-runtime", "-healthcheck", healthcheckURL},
+			Interval:    30 * time.Second,
+			Timeout:     5 * time.Second,
+			StartPeriod: 5 * time.Second,
+			Retries:     3,
 		},
 	}, &container.HostConfig{
 		PortBindings: nat.PortMap{
@@ -444,6 +629,21 @@ func (d *DockerClient) CreateContainer(ctx context.Context, imageName string, po
 		ExtraHosts: []string{
 			"host.docker.internal:host-gateway",
 		},
+		Resources: container.Resources{
+			Memory:    128 * 1024 * 1024,
+			NanoCPUs:  1_000_000_000,
+			PidsLimit: &pidsLimit,
+		},
+		ReadonlyRootfs: true,
+		CapDrop:        []string{"ALL"},
+		SecurityOpt:    []string{"no-new-privileges:true"},
+		LogConfig: container.LogConfig{
+			Type: "json-file",
+			Config: map[string]string{
+				"max-size": "10m",
+				"max-file": "3",
+			},
+		},
 	}, nil, nil, containerName)
 
 	if err != nil {
@@ -451,6 +651,23 @@ func (d *DockerClient) CreateContainer(ctx context.Context, imageName string, po
 	}
 
 	return resp.ID, nil
+}
+
+// CreateContainer keeps the legacy signature and delegates to the hardened
+// shared runtime container implementation.
+func (d *DockerClient) CreateContainer(ctx context.Context, imageName string, port int, projectID uint, useHTTPS bool, hostCertOverride string, hostKeyOverride string) (string, error) {
+	return d.CreateProjectContainer(ctx, ProjectContainerConfig{
+		ImageName:       imageName,
+		ProjectID:       projectID,
+		Port:            port,
+		UseHTTPS:        useHTTPS,
+		HostCertPath:    hostCertOverride,
+		HostKeyPath:     hostKeyOverride,
+		FrontendRoute:   "/",
+		ContainerRoute:  "/api/submit",
+		BackendBaseURL:  ContainerBackendBaseURL(),
+		ContainerSecret: config.ContainerSecret(),
+	})
 }
 
 // StartContainer starts a container

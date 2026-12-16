@@ -17,15 +17,15 @@ type LocalDockerStartResult struct {
 	Log            string
 }
 
-// StartLocalDockerProject runs the project's built image as a container on the
-// control-plane host. No Agent is involved.
+// StartLocalDockerProject runs the project's shared runtime container on the
+// control-plane host. No per-project image build or Agent is involved.
 func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, error) {
 	var out LocalDockerStartResult
 	if project == nil {
 		return out, &LocalProjectError{Status: 400, Message: "project is required"}
 	}
 	if NormalizedProjectRunMode(project.RunMode) != models.ProjectRunModeDocker {
-		return out, &LocalProjectError{Status: 400, Message: "project is configured for local Flask; use the local runtime"}
+		return out, &LocalProjectError{Status: 400, Message: "project is configured for the built-in runtime; use the local runtime"}
 	}
 	if project.Port == 0 {
 		project.Port = 8080
@@ -34,8 +34,8 @@ func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, e
 		return out, &LocalProjectError{Status: 400, Message: err.Error()}
 	}
 	if project.ContainerStatus == models.ContainerStatusRunning {
-		if _, ok := ParseLocalContainerPID(project.ContainerID); ok {
-			return out, &LocalProjectError{Status: 409, Message: "local Flask is running; stop it before starting the Docker container"}
+		if IsNativeProjectRunning(project.ID) || IsNativeContainerID(project.ContainerID) || IsLegacyLocalContainerID(project.ContainerID) {
+			return out, &LocalProjectError{Status: 409, Message: "the built-in runtime is running; stop it before starting the Docker container"}
 		}
 		if project.ContainerID != "" {
 			out.ContainerID = project.ContainerID
@@ -52,6 +52,11 @@ func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, e
 		return out, &LocalProjectError{Status: 400, Message: "HTTPS is enabled but the project has no certificate/key"}
 	}
 
+	indexPath, err := PrepareDockerProjectRuntime(project)
+	if err != nil {
+		return out, &LocalProjectError{Status: 400, Message: err.Error()}
+	}
+
 	dockerClient, err := utils.NewDockerClient()
 	if err != nil {
 		return out, &LocalProjectError{Status: 500, Message: "failed to connect to Docker: " + err.Error()}
@@ -64,10 +69,30 @@ func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, e
 		return out, &LocalProjectError{Status: 500, Message: "failed to update project status"}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	containerID, err := dockerClient.CreateContainer(ctx, project.DockerImage, int(project.Port), project.ID, project.UseHTTPS, project.SSLCertPath, project.SSLKeyPath)
+	if err := EnsureRuntimeImage(ctx, dockerClient); err != nil {
+		project.ContainerStatus = models.ContainerStatusStopped
+		project.ContainerLog = "failed to prepare shared runtime image: " + err.Error()
+		_ = db.Save(project).Error
+		return out, &LocalProjectError{Status: 500, Message: project.ContainerLog}
+	}
+
+	containerID, err := dockerClient.CreateProjectContainer(ctx, utils.ProjectContainerConfig{
+		ImageName:       utils.RuntimeImageName,
+		ProjectID:       project.ID,
+		ProjectName:     project.Name,
+		Port:            int(project.Port),
+		UseHTTPS:        project.UseHTTPS,
+		HostCertPath:    project.SSLCertPath,
+		HostKeyPath:     project.SSLKeyPath,
+		FrontendRoute:   project.FrontendRoute,
+		ContainerRoute:  project.ContainerRoute,
+		IndexHTMLPath:   indexPath,
+		BackendBaseURL:  utils.ContainerBackendBaseURL(),
+		ContainerSecret: config.ContainerSecret(),
+	})
 	if err != nil {
 		project.ContainerStatus = models.ContainerStatusStopped
 		project.ContainerLog = "failed to create container: " + err.Error()
@@ -75,6 +100,7 @@ func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, e
 		return out, &LocalProjectError{Status: 500, Message: project.ContainerLog}
 	}
 	if err := dockerClient.StartContainer(ctx, containerID); err != nil {
+		_ = dockerClient.RemoveContainer(ctx, containerID)
 		project.ContainerStatus = models.ContainerStatusStopped
 		project.ContainerLog = "failed to start container: " + err.Error()
 		_ = db.Save(project).Error
@@ -83,7 +109,10 @@ func StartLocalDockerProject(project *models.Project) (LocalDockerStartResult, e
 
 	project.ContainerStatus = models.ContainerStatusRunning
 	project.ContainerID = containerID
-	project.ContainerLog = "Docker container running"
+	project.ContainerLog = "Docker container running (shared spearhook-runtime image)"
+	project.BuildStatus = models.BuildStatusSuccess
+	project.DockerImage = utils.RuntimeImageName
+	project.ContainerCode = dockerProjectRuntimeManifest(project)
 	if err := db.Save(project).Error; err != nil {
 		return out, &LocalProjectError{Status: 500, Message: "failed to save container state"}
 	}
@@ -102,8 +131,8 @@ func StopLocalDockerProject(project *models.Project) error {
 	if project.ContainerStatus != models.ContainerStatusRunning {
 		return nil
 	}
-	if _, ok := ParseLocalContainerPID(project.ContainerID); ok {
-		return &LocalProjectError{Status: 409, Message: "local Flask is running; use the local stop action"}
+	if IsNativeProjectRunning(project.ID) || IsNativeContainerID(project.ContainerID) || IsLegacyLocalContainerID(project.ContainerID) {
+		return &LocalProjectError{Status: 409, Message: "the built-in runtime is running; use the local stop action"}
 	}
 	if project.ContainerID == "" {
 		return &LocalProjectError{Status: 400, Message: "no Docker container id on this project"}
@@ -138,4 +167,26 @@ func StopLocalDockerProject(project *models.Project) error {
 		return &LocalProjectError{Status: 500, Message: "failed to save stopped state"}
 	}
 	return nil
+}
+
+// RemoveDockerProjectContainer stops and removes any Docker containers belonging
+// to the project. Used when deleting a project.
+func RemoveDockerProjectContainer(project *models.Project) error {
+	if project == nil {
+		return nil
+	}
+	if IsNativeContainerID(project.ContainerID) || IsLegacyLocalContainerID(project.ContainerID) {
+		return nil
+	}
+	dockerClient, err := utils.NewDockerClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if project.ContainerID != "" {
+		_ = dockerClient.StopContainer(ctx, project.ContainerID)
+		_ = dockerClient.RemoveContainer(ctx, project.ContainerID)
+	}
+	return dockerClient.RemoveProjectContainers(ctx, project.ID)
 }

@@ -53,7 +53,7 @@ Spearhook 將授權安全演練全生命週期中的**公開線索蒐集、頁�
 ### 設計特色
 
 - **單一二進位交付**：前端經 Next.js 靜態匯出後透過 `go:embed` 直接打包進 Go 執行檔，同時內嵌離線 IP 地理定位庫（`assets/qqwry.dat`）與 QR Code 中繼用戶端腳本包。
-- **控制面與執行面解耦**：演練專案既可在控制面本機以 Docker 容器或本機 Flask 程序運行，也可派發至多台異地部署的 `spearhook-agent` 節點執行，運行日誌與提交事件自動匯聚回控制面。
+- **控制面與執行面解耦**：演練專案既可在控制面本機以內建 Go `net/http` 執行期（零外部相依）或 Docker 容器運行，也可派發至多台異地部署的 `spearhook-agent` 節點執行，運行日誌與提交事件自動匯聚回控制面。
 - **AI 原生且嚴格受控**：內建對話式維運助手，強制透過平台註冊的白名單工具執行所有讀寫操作；高風險動作（如正式群發郵件活動、匯出提交紀錄）預設暫停並要求操作員於前端明確確認。
 - **開箱即用的安全治理**：支援 `admin` / `operator` 雙角色與資源歸屬隔離、AES-GCM 靜態加密儲存敏感金鑰與紀錄、僅追加不可刪除的稽核日誌，以及應用程式層與 Linux 主機防火牆雙層 IP 黑名單攔截。
 
@@ -64,7 +64,7 @@ Spearhook 將授權安全演練全生命週期中的**公開線索蒐集、頁�
 | 後端控制面 | Go 1.24、Gin、GORM、PostgreSQL 16、JWT、AES-GCM、chromedp、Docker SDK、gopsutil |
 | 前端控制台 | Next.js 16（靜態匯出）、React 19、TypeScript 5、Tailwind CSS、Radix UI、Zustand、Recharts、i18next |
 | 分散式節點 | Go 獨立靜態二進位（`cmd/spearhook-agent`），無外部執行期相依 |
-| 落地頁執行期 | Python 3 + Flask + Flask-CORS（本機程序或 Docker 容器） |
+| 落地頁執行期 | 內建 Go `net/http` 執行期（本機模式）或 Docker 容器 |
 | QR Code 擷取端 | Python 3 + `mss` + `Pillow` + `pyzbar` + `requests` |
 
 ### 目錄結構
@@ -82,6 +82,7 @@ spearhook_v2/
 ├── audit/                     # 不可變稽核日誌寫入封裝
 ├── cmd/
 │   ├── spearhook-agent/       # 分散式輕量執行節點
+│   ├── spearhook-runtime/     # Docker 共享輕量 Go 執行期（零第三方相依靜態二進位）
 │   ├── generate-encryption-key/ # 256-bit 隨機加密金鑰產生工具
 │   ├── reset-password/        # 管理員強密碼重設工具
 │   └── migrate-db/            # 歷史 SQLite 資料庫遷移至 PostgreSQL 工具
@@ -93,7 +94,7 @@ spearhook_v2/
 │   └── qr-relay/              # 本機 QR Code 螢幕擷取與上傳用戶端
 ├── assets/                    # 內嵌離線 IP 歸屬地庫（qqwry.dat）與品牌資源
 ├── docs/                      # 架構、部署、佔位符與展示託管進階文件
-├── Dockerfile                 # 多階段建置（Node 22 → Go 1.24 → Alpine 3.20 + Chromium + Python/Flask）
+├── Dockerfile                 # 多階段建置（Node 22 → Go 1.24 → Alpine 3.20 + Chromium）
 ├── docker-compose.yml         # PostgreSQL 16 + Spearhook 控制面編排檔
 ├── config.yaml.example        # 控制面組態範本
 └── agent.yaml.example         # 分散式 Agent 組態範本
@@ -112,7 +113,7 @@ spearhook_v2/
   - 支援上傳本機 HTML 檔案（最高 30 MB）並呼叫 AI 自動改寫表單提交路徑、補齊靜態資源絕對路徑（相容 OpenAI `chat/completions` 與 Anthropic `/messages`），透過 SSE 即時回報進度。
   - 支援落地頁範本佔位符，於專案建置／部署時自動替換：`{{SUBMIT_URL}}`、`{{REDIRECT_URL}}`、`{{QR_RELAY_URL}}`、`{{QR_RELAY_IMG}}`。
 - **專案（`/projects`）**
-  - 支援三種運行模式：**本機 Docker**（列表可直接觸發映像建置，自動偵測 Docker 活躍 context 與 OrbStack / Docker Desktop / Colima socket）、**本機 Flask** 與 **分散式 Agent**（控制面於 `20000–30000` 埠號範圍內為每個節點自動分配獨立埠號）；支援 `1–65535` 安全連接埠，並在專案管理頁頂部提供 Docker / Flask 執行環境狀態檢測。
+  - 支援三種運行模式：**內建執行**（預設 Go `net/http` 執行期，零外部相依）、**本機 Docker**（列表可直接觸發映像建置，自動偵測 Docker 活躍 context 與 OrbStack / Docker Desktop / Colima socket）與 **分散式 Agent**（控制面於 `20000–30000` 埠號範圍內為每個節點自動分配獨立埠號）；支援 `1–65535` 安全連接埠，並在專案管理頁頂部提供 Docker 執行環境狀態檢測。
   - 支援自訂路由、上傳掛載 SSL 憑證啟用 HTTPS、即時日誌與健康檢查；提交資料以僅追加加密事件表（`CredentialSubmissionEvent`）為單一事實來源，自動投影為帳號與嘗試檢視，並關聯 IP 歸屬地與郵件活動歸因。
 - **郵件（`/workbench/mail`、`/smtp-services`）**
   - 管理多組加密儲存的 SMTP 寄信設定（API 永不回傳明文密碼）與可重複使用的郵件範本，支援立即群發與排程發送。
@@ -150,8 +151,8 @@ flowchart TB
     end
 
     subgraph Runtime["專案運行與派發層"]
-        LocalDocker["本機 Docker 容器\n動態產生 Flask 服務"]
-        LocalFlask["本機 Python Flask 程序"]
+        LocalDocker["本機 Docker 容器\n共享 Go 執行期（spearhook-runtime）"]
+        LocalFlask["內建 Go 執行期\nnet/http"]
         Agents["分散式節點 spearhook-agent\n心跳保活 / 任務租約 / 集中日誌回傳"]
     end
 
@@ -176,7 +177,8 @@ flowchart TB
     AI <--> LLM
     AI <--> Search
     API --> SMTP
-    LocalDocker --> Webhook
+    API --> Webhook
+    LocalDocker --> API
     LocalFlask --> Webhook
     Agents --> API
     QR --> API
@@ -191,7 +193,7 @@ flowchart TB
 - **Docker 部署（推薦）**：Docker Engine 20.10+ 與 Docker Compose v2
 - **原始碼運行／開發**：
   - Go `1.24+`、Node.js `22+`、PostgreSQL `16+`（控制面強制使用 PostgreSQL）
-  - 可選：Chromium（SPA 渲染抓取）、Python 3 + `flask`/`flask-cors`/`requests`（本機 Flask 模式）、Docker Daemon（本機 Docker 模式）
+  - 可選：Chromium（SPA 渲染抓取）、Docker Daemon（本機 Docker 模式）
 
 ### 方式一：Docker Compose 一鍵啟動（推薦）
 
@@ -249,7 +251,7 @@ cd frontend && npm run dev
 ### 方式三：跨平台編譯與 SSH 一鍵部署
 
 ```bash
-# 前端打包 + 全平台（Linux/macOS/Windows）編譯控制面與 Agent 至 release/
+# 前端打包 + 全平台（Linux/macOS/Windows）編譯控制面、Agent 及 Linux Docker 執行期（amd64/arm64）至 release/
 ./scripts/build-all.sh
 
 # SSH 一鍵部署（二進位 + systemd 模式）
@@ -266,13 +268,13 @@ INSTALL_DOCKER=1 ./scripts/deploy.sh docker <目標主機IP> root 22
 1. **設定系統基礎能力**：於 **系統 → AI 設定** 新增並測試模型；依需求於 **系統 → 搜尋設定** 啟用搜尋源；於 **系統 → 郵件追蹤** 填寫外部可達的 `public_base_url` 與跳轉網域白名單。
 2. **設定寄信與告警通道**：於 **SMTP 服務** 新增寄信帳號，於 **推送通道** 新增通知機器人。
 3. **準備落地頁範本**：於 **工作台 → 頁面建構器** 擷取目標頁面，或上傳本機 HTML 由 AI 自動改寫並入庫。
-4. **建立並運行演練專案**：於 **專案管理** 中選擇頁面與運行模式（本機 Docker／本機 Flask／遠端 Agent），按需綁定機器人、HTTPS 憑證或 QR 中繼。
+4. **建立並運行演練專案**：於 **專案管理** 中選擇頁面與運行模式（內建執行／本機 Docker／遠端 Agent），按需綁定機器人、HTTPS 憑證或 QR 中繼。
 5. **發起演練與覆盤**：透過 **工作台 → 郵件演練** 或 **QR 中繼** 展開演練（亦可直接於 `/chat` 以自然語言一鍵編排），並於專案詳情、儀表板與稽核日誌中覆盤。
 
 ### 生產部署避坑清單
 
 - **非互動式環境啟動（Docker / systemd）必先修改預設金鑰**：若 `config.yaml` 中 `security.*` 仍為空或範例預設值，啟動會彈出互動確認，在無 TTY 環境將直接中止啟動。
-- **本機 Docker 專案模式相依基礎映像 `python:3.9-slim`**：內網或離線環境請事先於主機執行 `docker pull python:3.9-slim`。
+- **本機 Docker 專案模式使用共享執行期映像**：所有 Docker 專案共享輕量 `spearhook-runtime:latest` Go 映像（免逐專案建置，零 Python/Flask/PyPI 相依）。首次啟動 Docker 專案時，控制面會自動偵測目標 Docker Daemon 架構（`amd64`/`arm64`）並驗證同目錄的 Linux ELF `spearhook-runtime` 二進位（Release 壓縮包、`build-all.sh`、`deploy.sh` 與 Docker 映像皆已隨附，離線可直接 `FROM scratch` 建置、零外網拉取）；跨架構或無預編譯二進位時則自動退回內嵌 Go 原始碼（`golang:1.24-alpine`），亦可透過 `SPEARHOOK_RUNTIME_BINARY` 指定。
 - **反向代理須關閉緩衝以支援 SSE 即時串流**：AI 對話、頁面抓取改寫與 QR 狀態監控皆依賴 SSE。Nginx 參考組態：
   ```nginx
   location / {

@@ -21,14 +21,14 @@ security:
   encryption_key: replace-with-a-generated-key
   # JWT 签名密钥；上线前请替换为随机长字符串。
   jwt_secret: replace-with-a-long-random-secret
-  # 生成的 Flask 服务向平台换取 token 时使用的共享密钥；Docker 和本地 Flask 执行模式都会使用。
+  # Docker 容器模式下的项目服务向平台换取 token 时使用的共享密钥（内置 Go 运行时直写数据库，无需此回调）。
   container_secret: replace-with-another-long-random-secret
   # Agent 首次注册平台时使用的令牌；为空时会回退使用 container_secret。生产环境建议单独设置。
   agent_registration_token: replace-with-agent-registration-token
   # 是否启用平台 Basic Auth；true 时访问页面和登录接口前会先进行 Basic Auth 校验。
   platform_basic_auth_enabled: true
 
-# 生成的 Flask 服务在 Docker 容器内使用的默认证书路径（部署约定）
+# Docker 模式项目容器内使用的默认证书路径（部署约定）
 container:
   # 容器内证书文件路径；项目启用 SSL 时会把上传的证书挂载到该路径。
   ssl_cert_path: /app/certificates/cert.pem

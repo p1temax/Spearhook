@@ -57,7 +57,7 @@ while read -r os arch binary; do
         continue
     fi
 
-    GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -ldflags="-s -w" -o "release/${binary}" main.go
+    GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -ldflags="-s -w" -o "release/${binary}" .
     if [ -f "release/${binary}" ]; then
         SIZE=$(du -h "release/${binary}" | cut -f1)
         echo -e "${GREEN}✅ Built for $os ($arch) - $SIZE${NC}"
@@ -76,6 +76,18 @@ while read -r os arch binary; do
 done <<EOF
 $TARGETS
 EOF
+
+# Build Linux container runtime binaries for Docker mode (amd64 & arm64)
+for runtime_arch in amd64 arm64; do
+	runtime_binary="spearhook-runtime-linux-${runtime_arch}"
+	GOOS=linux GOARCH=$runtime_arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "release/${runtime_binary}" ./cmd/spearhook-runtime
+	if [ -f "release/${runtime_binary}" ]; then
+		SIZE=$(du -h "release/${runtime_binary}" | cut -f1)
+		echo -e "${GREEN}✅ Built Docker Runtime for linux ($runtime_arch) - $SIZE${NC}"
+	else
+		echo -e "${YELLOW}❌ Docker Runtime build failed for linux/$runtime_arch${NC}"
+	fi
+done
 
 cp config.yaml.example release/config.yaml.example
 cp agent.yaml.example release/agent.yaml.example

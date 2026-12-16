@@ -243,14 +243,14 @@ export default function ProjectDeployments() {
         </div>
         <div className="flex gap-2">
           <RefreshButton onClick={loadDeployments} loading={loading} />
-          <Button
-            onClick={buildProject}
-            disabled={building || project.build_status === "building"}
-          >
-            {project.run_mode === "local"
-              ? t("project.generateLocalCode")
-              : t("project.buildImage")}
-          </Button>
+          {project.run_mode !== "local" ? (
+            <Button
+              onClick={buildProject}
+              disabled={building || project.build_status === "building"}
+            >
+              {t("project.buildImage")}
+            </Button>
+          ) : null}
         </div>
       </div>
 

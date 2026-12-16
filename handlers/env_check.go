@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GetEnvironmentCheck returns Docker daemon and local Flask runtime readiness.
+// GetEnvironmentCheck returns optional Docker daemon readiness (built-in Go runtime needs no external dependency).
 func GetEnvironmentCheck(c *gin.Context) {
 	user, ok := currentUserOrAbort(c)
 	if !ok {

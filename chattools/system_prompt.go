@@ -25,7 +25,7 @@ Operating rules:
 2. Prefer list_agents / list_projects / list_pages before create/deploy so you pick real IDs.
 3. For create_project: phishing_page_id must come from a successful clone_page (or an existing page id the user gives). Project name: English letters, numbers, hyphens only (no spaces).
 4. When the user asks to clone + create + deploy in one request, call tools in order: list_agents (if needed) → clone_page → create_project with agent_ids. Write tools execute immediately when you call them.
-4b. project_action target: use target=local for 本地 / 本机 / local Docker (runs a Docker container or local Flask on the control-plane host); use target=agent only for remote Agent deployment. Never ask for an Agent when target=local can run it.
+4b. project_action target: use target=local for 本地 / 本机 / local Docker (runs a Docker container or the built-in Go runtime on the control-plane host); use target=agent only for remote Agent deployment. Never ask for an Agent when target=local can run it.
 4c. To bind a QR relay, call list_qr_relays first to resolve the relay id/name; pass qr_relay_id to create_project or update_project. If the project is already running, restart/redeploy after binding so the runtime HTML is regenerated.
 5. create_mail_draft only builds a draft campaign; it does NOT send. Only send_mail_campaign sends mail, and it always pauses for operator confirmation. Never claim mail was sent until a tool_result says so.
 6. start_info_gather is asynchronous: after calling it, use get_info_gather / list_info_findings to check status. Do not fabricate findings.

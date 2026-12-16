@@ -1,9 +1,9 @@
 # Spearhook 规划汇总
 
-> 更新时间：2026-12-15（原 2026-11-23 汇总更新）  
-> 本文汇总六个规划的实施状态与规格说明。规划一至规划五核心内容已完成落地；当前待执行重点为 **规划六：内置 Go 原生零依赖托管（替代本地 Flask）**。
+> 更新时间：2026-12-16（原 2026-11-23 汇总更新）  
+> 本文汇总七个规划的实施状态与规格说明。七个规划核心内容均已完成落地。
 >
-> 说明：规划四第一阶段（方案 A）已完成多语言 Webhook 能力，并已将标题中的 `🐟/🎣` 替换为 `[Spearhook]` 前缀；第二阶段（方案 B：控制面实时渲染）将随规划六的 Go 原生托管一并落地，同时兼容保留用户期望的推送样式。
+> 说明：规划四第一阶段（方案 A）已完成多语言 Webhook 能力，并已将标题中的 `🐟/🎣` 替换为 `[Spearhook]` 前缀；第二阶段（方案 B：控制面实时渲染）已随规划六的 Go 原生托管与规划七的 Docker 控制面回调整体落地，机器人与 Docker 项目均实时使用最新机器人配置与语言，同时兼容保留多平台消息结构。
 
 ## 状态总览与目录
 
@@ -12,9 +12,10 @@
 | 1 | [规划一：项目管理列表 Docker 构建动作](#规划一项目管理列表-docker-构建动作) | **已完成** | 已实现 `getProjectPrimaryAction` 与列表直接构建/重构建/轮询 |
 | 2 | [规划二：IP 黑名单自定义添加与封禁检测](#规划二ip-黑名单自定义添加与封禁检测) | **已完成** | 已支持自定义公网 IP/CIDR、`platform/ipguard` 校验、`middleware/ip_blacklist.go` 及前端 CIDR 匹配 |
 | 3 | [规划三：账号提交记录原始请求日志与投影](#规划三账号提交记录原始请求日志与投影) | **已完成** | 已落地 `CredentialSubmissionEvent` / `CredentialAccount` / `CredentialAttempt` 与账号时间线视图 |
-| 4 | [规划四：Webhook 推送内容国际化](#规划四webhook-推送内容国际化) | **第一阶段已完成** | 已落地 `Robot.Locale` 与 `utils/webhook_i18n.go`（方案 A）；方案 B 随规划六实时渲染合并落地 |
+| 4 | [规划四：Webhook 推送内容国际化](#规划四webhook-推送内容国际化) | **已完成** | 已落地 `Robot.Locale` 与 `utils/webhook_i18n.go`（方案 A）；方案 B（实时渲染、配置即时生效）已随规划六完成 |
 | 5 | [规划五：架构变更后的部署文档](#规划五架构变更后的部署文档) | **已完成** | 已切 PostgreSQL 16、`cmd/migrate-db`、`/healthz` & `/readyz`、优雅退出与 `docs/deployment.md` |
-| 6 | [规划六：内置 Go 原生零依赖托管（替代本地 Flask）](#规划六内置-go-原生零依赖托管替代本地-flask) | **待执行** | 下一步重点：单二进制零外部依赖托管多项目，复用规划三事件直写与规划四多语言表 |
+| 6 | [规划六：内置 Go 原生零依赖托管（替代本地 Flask）](#规划六内置-go-原生零依赖托管替代本地-flask) | **已完成** | 已落地 `platform/native_runtime.go`、`platform/robot_notify.go`、`platform/credential_events.go`，单二进制零外部依赖托管多项目并复用规划三/四能力 |
+| 7 | [规划七：Docker 项目单一通用 Go 轻量运行镜像](#规划七docker-项目单一通用-go-轻量运行镜像) | **已完成** | 新增 `cmd/spearhook-runtime` 共享轻量镜像，Docker 模式免逐项目构建、去除 Python/Flask 依赖，并完成安全加固与生命周期治理 |
 
 ---
 
@@ -1574,7 +1575,7 @@ Spearhook 单二进制控制面
 1. **零外部环境依赖**：无需 Docker、无需 Python/Flask/pip，单个 `spearhook` 二进制开箱即用。
 2. **原生支持单平台多项目并发**：每个项目拥有独立的 `net.Listener`、`*http.Server`、路由、证书与日志缓冲，互不干扰；单机轻松同时托管数十个项目，毫秒级启停。
 3. **凭据与推送日志直写数据库**：消除子进程回调控制面换 token 的链路，不再因回调失败丢失凭据或推送日志。
-4. **机器人配置实时生效**：提交时实时查询项目当前绑定且启用的机器人，修改 Webhook / Secret / 绑定关系无需重启项目。
+4. **机器人配置实时生效**：提交时实时查询项目当前已绑定的全部机器人（与原 Docker 行为一致，不因 `Robot.Status` 默认 `offline` 而漏推），修改 Webhook / Secret / 语言 / 绑定关系无需重启项目。
 5. **平台重启自动恢复**：启动时扫描 `run_mode = local` 且上次为 `running` 的项目，自动重新拉起监听；单个端口冲突记录到项目日志而不阻塞平台主进程启动。
 6. **平滑兼容**：对外保留 `run_mode = local` 与既有 API（`/start_local/`、`/stop_local/`、`/restart_local/`、`/container_log/`），前端展示文案升级为「内置运行 / Built-in」（不再强绑 Flask 字样）；Docker 模式与远端 Agent 模式继续保留作为可选项。
 
@@ -1582,14 +1583,14 @@ Spearhook 单二进制控制面
 
 新增共享模块 `platform/robot_notify.go`（复用 `handlers/robots.go` 的 HTTP 投递与响应校验逻辑），逐字对齐原 `utils/container_generator.go` 的 6 种平台 payload（每种含「账号密码」和「验证码」两套模板）：
 
-| 平台 | 消息结构 | 账号密码样式（默认与原 Python 完全一致） | 验证码样式（默认与原 Python 完全一致） | 签名/特殊字段 |
+| 平台 | 消息结构 | 账号密码样式（默认 `zh-CN`，经 `utils.WebhookText` 实时五语渲染） | 验证码样式（默认 `zh-CN`，经 `utils.WebhookText` 实时五语渲染） | 签名/特殊字段 |
 |---|---|---|---|---|
-| **飞书 (`feishu`)** | `msg_type: "interactive"`，`card.header.template: "turquoise"` | 标题：`🐟{project}项目有鱼儿上钩啦，快抄网😊`<br>字段：`*eg: 用户名/密码*` + `{username}/{password}`<br>按钮：`>前往登陆`（`url: login_url`） | 标题：`🎣{project}项目,{username}的验证码来了`<br>字段：`*eg: 验证码*` + `{captcha}`<br>按钮：`>前往登陆` | 无 |
-| **企业微信 (`wecom`)** | `msgtype: "markdown_v2"` | `## 🐟 {project}项目有鱼儿上钩啦，快抄网\n```eg：用户名/密码\n{username}/{password}\n```\n---\n[点击登陆]({login_url})\n\n` | `## 🎣 {project}项目,{username}的验证码来了\n```eg：验证码\n{captcha}\n```\n---\n[点击登陆]({login_url})\n\n` | 可选 `secret`：HMAC-SHA256 加签（修复原 Python 误调 `sign_dingtalk` 与 `\n` 转义问题） |
-| **钉钉 (`dingtalk`)** | `msgtype: "markdown"` | 标题：`🐟 {project} 新凭据`<br>正文：`### 🐟 {project} 新凭据\n\n用户名/密码：{username}/{password}\n\n---\n\n[前往登录]({login_url})` | 标题：`🎣 {project} 验证码`<br>正文：`### 🎣 {project} 验证码\n\n用户名：{username}\n\n验证码：{captcha}\n\n---\n\n[前往登录]({login_url})` | 可选 `secret`：HMAC-SHA256 加签（修复原 Python 误调 `sign_wecom` 问题） |
-| **Telegram (`telegram`)** | `text` + `disable_web_page_preview: true` | `🐟 {project}项目有鱼儿上钩啦\n\n用户名/密码：{username}/{password}\n\n登录地址：{login_url}` | `🎣 {project}项目，{username}的验证码来了\n\n验证码：{captcha}\n\n登录地址：{login_url}` | `chat_id` 取自 `robot.Secret` |
-| **Slack (`slack`)** | `text` + `blocks`（header + 2×section） | `🐟 {project} 新凭据` + `*用户名/密码*：{username}/{password}` + `<{login_url}\|前往登录>` | `🎣 {project} 验证码` + `*用户*：{username}\n*验证码*：{captcha}` + `<{login_url}\|前往登录>` | 无 |
-| **Discord (`discord`)** | `content` + `embeds`（`color: 3447003`） | 标题：`🐟 {project} 新凭据`，描述：`用户名/密码：{username}/{password}`，`url: login_url` | 标题：`🎣 {project} 验证码`，描述：`用户名：{username}\n验证码：{captcha}`，`url: login_url` | 无 |
+| **飞书 (`feishu`)** | `msg_type: "interactive"`，`card.header.template: "turquoise"` | 标题：`[Spearhook] {project} 账号密码提交`<br>字段：`*用户名/密码*` + `{username}/{password}`<br>按钮：`前往登陆`（`url: login_url`） | 标题：`[Spearhook] {project} {username} 验证码提交`<br>字段：`*验证码*` + `{captcha}`<br>按钮：`前往登陆` | 无 |
+| **企业微信 (`wecom`)** | `msgtype: "markdown_v2"` | `## [Spearhook] {project} 账号密码提交\n```用户名/密码\n{username}/{password}\n```\n---\n[前往登陆]({login_url})\n\n` | `## [Spearhook] {project} {username} 验证码提交\n```验证码\n{captcha}\n```\n---\n[前往登陆]({login_url})\n\n` | 可选 `secret`：HMAC-SHA256 加签（修复原 Python 误调 `sign_dingtalk` 与 `\n` 转义问题） |
+| **钉钉 (`dingtalk`)** | `msgtype: "markdown"` | 标题：`[Spearhook] {project} 账号密码提交`<br>正文：`### [Spearhook] {project} 账号密码提交\n\n用户名/密码：{username}/{password}\n\n---\n\n[前往登陆]({login_url})` | 标题：`[Spearhook] {project} {username} 验证码提交`<br>正文：`### [Spearhook] {project} {username} 验证码提交\n\n用户名：{username}\n\n验证码：{captcha}\n\n---\n\n[前往登陆]({login_url})` | 可选 `secret`：HMAC-SHA256 加签（修复原 Python 误调 `sign_wecom` 问题） |
+| **Telegram (`telegram`)** | `text` + `disable_web_page_preview: true` | `[Spearhook] {project} 账号密码提交\n\n用户名/密码：{username}/{password}\n\n登录地址：{login_url}` | `[Spearhook] {project} {username} 验证码提交\n\n验证码：{captcha}\n\n登录地址：{login_url}` | `chat_id` 取自 `robot.Secret` |
+| **Slack (`slack`)** | `text` + `blocks`（header + 2×section） | `[Spearhook] {project} 账号密码提交` + `*用户名/密码*：{username}/{password}` + `<{login_url}\|前往登陆>` | `[Spearhook] {project} {username} 验证码提交` + `*用户名*：{username}\n*验证码*：{captcha}` + `<{login_url}\|前往登陆>` | 无 |
+| **Discord (`discord`)** | `content` + `embeds`（`color: 3447003`） | 标题：`[Spearhook] {project} 账号密码提交`，描述：`用户名/密码：{username}/{password}`，`url: login_url` | 标题：`[Spearhook] {project} {username} 验证码提交`，描述：`用户名：{username}\n验证码：{captcha}`，`url: login_url` | 无 |
 
 > **与规划三 / 规划四的衔接**：主分支已落地 `CredentialSubmissionEvent` / 投影（规划三）和 `utils/webhook_i18n.go` 五语翻译表（规划四方案 A）。实施规划六时：
 > - 凭据提交直接复用规划三的统一事件与投影写入路径，不再走子进程 HTTP 回调；
@@ -1661,3 +1662,49 @@ Spearhook 单二进制控制面
 - **远端 Agent 零依赖化**：将 `NativeProjectManager` 复用到 `cmd/spearhook-agent`，使远端节点也支持免 Docker 原生托管项目。
 - **同端口多域名虚拟主机（可选）**：支持多个项目共享 `80`/`443` 端口，按请求 `Host` 头分发到对应项目。
 - **新建项目自动分配空闲端口**：默认自动跳过已被其他项目或本机占用的端口。
+
+## 6.7 实施完成记录（2026-12-16）
+
+- **原生运行时**：新增 `platform/native_runtime.go`，实现 `NativeProjectManager`、HTTP/HTTPS 独立监听、CORS、健康检查、HTML 热渲染、`native:<projectID>` 标识、优雅停止与 `runtime.log` 日志；`main.go` 启动时调用 `RestoreRunningNativeProjects()`，退出时 `ShutdownAll()`，重启后自动恢复运行中项目。
+- **凭据与事件直写**：提交接口支持 JSON / Form / Multipart，保留 IP 黑名单校验与 qqwry 归属地写入，直接复用 `platform/credential_events.go`（`RecordCredentialSubmission`）完成 `CredentialSubmissionEvent` / `CredentialAccount` / `CredentialAttempt` 投影写入，异步触发机器人推送，响应不阻塞于 Webhook 超时。
+- **机器人推送兼容**：新增 `platform/robot_notify.go`，完整复刻飞书、企业微信、钉钉、Telegram、Slack、Discord 六平台「账号密码 / 验证码」payload，并通过 `utils.WebhookText` 支持五语实时渲染；修复生成器中企微/钉钉签名函数错配与换行转义问题（`utils/container_generator.go`），推送日志直写 `robot_push_logs`。
+- **兼容清理**：`StartLocalFlask` / `StopLocalFlask` / `RestartLocalFlask` 及 `chattools` 工具保持路由兼容并切换至 Go 原生托管；环境检测移除 Flask/Python 依赖项；新建项目默认 `run_mode=local`；前端项目管理页与五语 i18n 文案更新为「内置运行 / Built-in」。
+- **测试**：新增 `platform/robot_notify_test.go`（12 组 payload、签名、成功/失败响应与推送日志）与 `platform/native_runtime_test.go`（多项目隔离、停止互不影响、端口冲突、JSON/Form/Multipart 提交与未知字段保留、同路径 GET/POST 防路由冲突、异步推送、重启更新 HTML、HTTPS 自签名握手、IP 黑名单与重启恢复）；`go test ./...` 全部通过。
+- **Bug 修复与残留清理**：
+  - `platform/native_runtime.go`：改用显式路径+方法分发，消除 `FrontendRoute == ContainerRoute` 或 `/_fp_health` 冲突时的 `ServeMux` panic 风险；提交事件保留 `parseSubmissionFields` 解析的全部额外字段。
+  - `chattools/tools_projects.go` 与 `handlers/projects.go`：修复 `local` 模式创建项目误自动绑定在线 Agent 的冲突，补齐 `local` 模式拒绝绑定 Agent、`BuildProject` 改为 HTML 预检不再生成 Flask 脚本、`ContainerLog` 覆盖未启动的 `local` 项目、`inspectProjectRuntime` 优先按 `IsNativeProjectRunning` 精确判定。
+  - `Dockerfile`、`scripts/deploy.sh`、`utils/local_flask.go`、`frontend/src/spa/pages/project/ProjectDeployments.tsx` 及相关文案/文档：移除运行时镜像与部署脚本中的 Python/Flask 依赖、精简 `utils/local_flask.go` 死代码、隐藏内置运行项目部署页多余的“生成运行代码”按钮。
+
+---
+
+# 规划七：Docker 项目单一通用 Go 轻量运行镜像
+
+> 范围：Docker 项目运行模式（`platform/docker_build.go`、`platform/local_docker.go`、`platform/local_project.go`、`utils/docker.go`、`handlers/projects.go`、`handlers/credentials.go`、`cmd/spearhook-runtime/`）  
+> 目标：所有 Docker 项目共享单一轻量 Go 运行镜像，免逐项目构建，彻底去除项目容器的 Python/Flask/PyPI 依赖，并同步完成配套安全加固与生命周期治理。
+
+## 7.1 背景
+
+原 Docker 模式为每个项目动态生成 `app.py` / `requirements.txt`，每次构建都从 `python:3.9-slim` 创建带时间戳的独立镜像并安装 Flask、requests 等依赖，存在构建慢、网络依赖强、镜像垃圾堆积、容器权限过宽、运行配置（如机器人语言）需重建容器才生效等问题。
+
+## 7.2 方案设计
+
+1. **独立运行时 `cmd/spearhook-runtime`**：零三方依赖的 Go 静态二进制（`net/http`），提供：
+   - `GET <FRONTEND_ROUTE>` 只读挂载渲染后的 `index.html`；
+   - `GET /_fp_health` 健康检查；
+   - CORS 与 `OPTIONS` 预检；
+   - 可选 HTTPS（只读挂载证书/私钥）；
+   - `POST <CONTAINER_ROUTE>` 接收 JSON / Form / Multipart 全部字段并提取真实来源 IP，通过 `container_token` 获取 JWT 回调控制面（指数退避重试），同步返回 `200 {"message": "服务繁忙 请稍后再试!"}`。
+2. **共享镜像 `spearhook-runtime:latest`**：基于 `scratch` 的单层镜像，控制面在首次启动 Docker 项目时按需构建；优先使用随控制面分发的预编译 `spearhook-runtime` 二进制，否则使用内嵌 Go 源码（`golang:1.24-alpine` 多阶段构建）；零 Python/Flask/PyPI。
+3. **控制面统一事件与推送**：Docker 运行时只上报结构化字段，控制面 `POST /api/credentials/` 保留全部字段、校验 IP 黑名单、写入归属地、调用 `RecordCredentialSubmission` 投影并异步 `NotifyProjectRobots`；机器人配置与语言修改对所有运行模式即时生效。
+4. **免逐项目构建与生命周期治理**：Docker 项目的构建动作仅渲染 `index.html` 到 `data/docker_apps/project_<id>/` 并准备共享镜像；启动时以只读卷挂载页面（HTTPS 时挂载证书）并通过环境变量传入 `PROJECT_ID`、`PROJECT_NAME`、`FRONTEND_ROUTE`、`CONTAINER_ROUTE`、`BACKEND_BASE_URL`、`CONTAINER_SECRET`、`USE_HTTPS` 等；删除项目自动停止并移除容器；`BACKEND_BASE_URL` 动态读取 `config.ServerPort()`，修复硬编码 8000 端口问题。
+5. **容器安全加固**：Memory 128 MiB / NanoCPUs 1 / PidsLimit 128、非 root（`65534:65534`）、`ReadonlyRootfs`、`CapDrop: ALL`、`no-new-privileges`、json-file 日志轮转（`max-size=10m`、`max-file=3`）、Docker Labels（`spearhook.managed=true`、`spearhook.project_id`）与 `/_fp_health` HEALTHCHECK。
+
+## 7.3 实施完成记录（2026-12-16）
+
+- **运行时与共享镜像**：新增 `cmd/spearhook-runtime/main.go` 与 `runtime_embed.go`；`platform/docker_build.go` 改为渲染项目页面 + 按需构建 `spearhook-runtime:latest`（支持预编译二进制、内嵌源码与宿主机 CA）；`Dockerfile` / `scripts/deploy.sh` 构建并分发 `spearhook-runtime` 二进制；删除 `utils/container_generator.go` 的 Flask `app.py` 生成逻辑。
+- **控制面回调与推送**：`handlers/credentials.go` 支持 JSON / Form / Multipart，保留全部提交字段，执行 IP 黑名单与归属地写入，复用 `platform.RecordCredentialSubmission` 事件/投影并异步调用 `platform.NotifyProjectRobots`，机器人配置与语言修改即时生效；`cmd/spearhook-runtime` 使用 `container_token` 鉴权与指数退避重试上报。
+- **Docker 生命周期与安全**：`utils/docker.go` 新增 `CreateProjectContainer`、`RemoveProjectContainers` 与 `ContainerBackendBaseURL`（动态端口）；`platform/local_docker.go` 启动前按需 `EnsureRuntimeImage` 并只读挂载渲染页面/证书；`handlers/projects.go` 删除重复的 `buildProjectInBackground` 死代码，`DeleteProject` 自动停止并移除容器与运行目录；容器启用资源限制、非 root、只读根文件系统、能力裁剪、`no-new-privileges`、日志轮转、Labels 与 HEALTHCHECK。
+- **测试**：新增 `cmd/spearhook-runtime/main_test.go`（落地页/健康检查/CORS、JSON/Form/Multipart 提交、token 鉴权与重试、真实 IP、healthcheck 模式）、`handlers/credentials_docker_test.go`（完整字段保留、事件投影、IP 黑名单、异步 Webhook 推送与语言即时生效），并补充 `platform/docker_build_test.go`、`config/runtime_config_test.go` 的运行时配置/渲染/镜像构建测试；`go test ./...`、`go build ./...` 全部通过。
+- **多架构与分发加固**：`utils/docker.go` 增加 `NormalizeDockerArch`、`DaemonArchitecture`、`ImageArchitecture`；`platform/docker_build.go` 按目标 Docker Daemon 架构筛选并通过 `debug/elf` 校验 Linux ELF（自动跳过不兼容二进制并在镜像架构不匹配时重建，源码构建阶段从 Alpine 复制 CA 证书）；`.github/workflows/build.yml` 与 `scripts/build-all.sh` 修复单文件 `main.go` 遗漏 `runtime_embed.go` 的问题并同步产出 `spearhook-runtime-linux-{amd64,arm64}`；`Dockerfile` 改为 `$BUILDPLATFORM` + `$TARGETARCH` 原生交叉编译；容器内 HTTPS 默认改用非特权端口 `8443`。
+- **文档**：更新 `docs/deployment.md`、`docs/agent-deployment.md`、`docs/ai-native-architecture.md`、五语 `README*.md`、`frontend/src/demo/mock.ts`，移除 Docker 模式对 `python:3.9-slim` / Flask 的依赖说明并同步多架构分发与回调架构图。
+

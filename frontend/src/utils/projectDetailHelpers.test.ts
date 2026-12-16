@@ -211,7 +211,7 @@ describe("getProjectPrimaryAction", () => {
     );
   });
 
-  it("keeps local Flask on start-local", () => {
+  it("keeps built-in local projects on start-local", () => {
     assert.equal(
       getProjectPrimaryAction({ run_mode: "local", container_status: "stopped" }),
       "start-local",

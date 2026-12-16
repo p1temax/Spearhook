@@ -53,7 +53,7 @@ Spearhook은 인가된 보안 훈련의 전체 수명 주기(**공개 정보 수
 ### 설계 특징
 
 - **단일 바이너리 배포**: Next.js 정적 빌드(`frontend/dist`), 오프라인 IP 위치 DB(`assets/qqwry.dat`), QR 릴레이 클라이언트 스크립트를 `go:embed`로 단일 Go 바이너리에 내장합니다.
-- **컨트롤 플레인과 실행 환경 분리**: 프로젝트는 컨트롤 플레인 로컬의 Docker 컨테이너나 Python Flask 프로세스로 실행할 수 있으며, 원격 `spearhook-agent` 노드로 분산 배포하여 로그와 이벤트를 중앙 수집할 수 있습니다.
+- **컨트롤 플레인과 실행 환경 분리**: 프로젝트는 컨트롤 플레인 로컬의 내장 Go `net/http` 런타임(외부 의존성 없음)이나 Docker 컨테이너로 실행할 수 있으며, 원격 `spearhook-agent` 노드로 분산 배포하여 로그와 이벤트를 중앙 수집할 수 있습니다.
 - **통제된 AI 네이티브 오케스트레이션**: 내장 채팅 어시스턴트는 화이트리스트에 등록된 플랫폼 도구만 호출하며, 메일 일괄 발송이나 기록 내보내기 같은 고위험 작업은 반드시 운영자의 명시적 승인을 거칩니다.
 - **기본 내장 보안 거버넌스**: `admin` / `operator` 역할 분리, 민감 키 및 기록의 AES-GCM 저장 암호화, 추가 전용 불변 감사 로그, 애플리케이션 및 Linux 호스트 방화벽 이중 IP 블랙리스트를 지원합니다.
 
@@ -64,7 +64,7 @@ Spearhook은 인가된 보안 훈련의 전체 수명 주기(**공개 정보 수
 | 컨트롤 플레인 | Go 1.24, Gin, GORM, PostgreSQL 16, JWT, AES-GCM, chromedp, Docker SDK, gopsutil |
 | 웹 콘솔 | Next.js 16 (정적 내보내기), React 19, TypeScript 5, Tailwind CSS, Radix UI, Zustand, Recharts, i18next |
 | 분산 Agent | 독립 실행형 정적 Go 바이너리(`cmd/spearhook-agent`), 외부 런타임 불필요 |
-| 페이지 런타임 | Python 3 + Flask + Flask-CORS (로컬 프로세스 또는 Docker 컨테이너) |
+| 페이지 런타임 | 내장 Go `net/http` 런타임 (로컬 모드) 또는 Docker 컨테이너 |
 | QR 릴레이 클라이언트 | Python 3 + `mss` + `Pillow` + `pyzbar` + `requests` |
 
 ### 디렉터리 구조
@@ -82,6 +82,7 @@ spearhook_v2/
 ├── audit/                     # 추가 전용 감사 로그 기록기
 ├── cmd/
 │   ├── spearhook-agent/       # 경량 분산 실행 에이전트
+│   ├── spearhook-runtime/     # Docker 공유 경량 Go 런타임 (외부 의존성 없는 정적 바이너리)
 │   ├── generate-encryption-key/ # 256-bit 랜덤 암호화 키 생성 도구
 │   ├── reset-password/        # 관리자 강력 비밀번호 초기화 도구
 │   └── migrate-db/            # 기존 SQLite → PostgreSQL 마이그레이션 도구
@@ -93,7 +94,7 @@ spearhook_v2/
 │   └── qr-relay/              # 로컬 QR 화면 캡처 및 업로드 클라이언트
 ├── assets/                    # 내장 오프라인 IP DB(qqwry.dat) 및 로고 리소스
 ├── docs/                      # 아키텍처, 배포, 플레이스홀더, 데모 호스팅 가이드
-├── Dockerfile                 # 멀티 스테이지 이미지 (Node 22 → Go 1.24 → Alpine 3.20 + Chromium + Python/Flask)
+├── Dockerfile                 # 멀티 스테이지 이미지 (Node 22 → Go 1.24 → Alpine 3.20 + Chromium)
 ├── docker-compose.yml         # PostgreSQL 16 + Spearhook 스택 구성
 ├── config.yaml.example        # 컨트롤 플레인 설정 템플릿
 └── agent.yaml.example         # 원격 Agent 설정 템플릿
@@ -110,7 +111,7 @@ spearhook_v2/
   - 정적 HTML 수집 후 클라이언트 렌더링(SPA) 페이지가 감지되면 헤드리스 Chromium(`chromedp`)으로 자동 폴백합니다.
   - 로컬 HTML 업로드(최대 30 MB) 및 AI 기반 폼/정적 리소스 재작성(OpenAI 호환 / Anthropic Messages 지원, SSE 진행률 표시), 프로젝트 빌드 시 플레이스홀더 자동 치환(`{{SUBMIT_URL}}`, `{{REDIRECT_URL}}`, `{{QR_RELAY_URL}}`, `{{QR_RELAY_IMG}}`)을 지원합니다.
 - **프로젝트 관리 (`/projects`)**
-  - **로컬 Docker**(목록에서 직접 이미지 빌드 및 활성 Docker context / OrbStack / Docker Desktop / Colima 소켓 자동 감지 지원), **로컬 Flask**, **원격 Agent**(노드별 `20000–30000` 포트 자동 할당)의 3가지 실행 모드를 지원하며, `1–65535` 안전 포트 설정과 프로젝트 관리 화면 상단의 Docker / Flask 실행 환경 상태 확인 기능을 제공합니다.
+  - **내장 런타임**(기본 Go `net/http`, 외부 의존성 없음), **로컬 Docker**(목록에서 직접 이미지 빌드 및 활성 Docker context / OrbStack / Docker Desktop / Colima 소켓 자동 감지 지원), **원격 Agent**(노드별 `20000–30000` 포트 자동 할당)의 3가지 실행 모드를 지원하며, `1–65535` 안전 포트 설정과 프로젝트 관리 화면 상단의 Docker 실행 환경 상태 확인 기능을 제공합니다.
   - TLS 인증서 마운트, 실시간 로그, 헬스 체크, 추가 전용 암호화 이벤트(`CredentialSubmissionEvent`) 기반 계정/시도별 집계, 오프라인 IP 지역 조회 및 메일 캠페인 귀속을 제공합니다.
 - **메일 훈련 및 추적 (`/workbench/mail`, `/smtp-services`)**
   - 암호화 저장되는 SMTP 프로필과 재사용 가능한 템플릿으로 즉시 발송 및 예약 발송을 지원합니다.
@@ -145,8 +146,8 @@ flowchart TB
     end
 
     subgraph Runtime["실행 런타임"]
-        LocalDocker["로컬 Docker 컨테이너\n자동 생성 Flask 서비스"]
-        LocalFlask["로컬 Python Flask 프로세스"]
+        LocalDocker["로컬 Docker 컨테이너\n공유 Go 런타임(spearhook-runtime)"]
+        LocalFlask["내장 Go 런타임\nnet/http"]
         Agents["원격 spearhook-agent\n하트비트 / 작업 리스 / 중앙 로그"]
     end
 
@@ -171,7 +172,8 @@ flowchart TB
     AI <--> LLM
     AI <--> Search
     API --> SMTP
-    LocalDocker --> Webhook
+    API --> Webhook
+    LocalDocker --> API
     LocalFlask --> Webhook
     Agents --> API
     QR --> API
@@ -186,7 +188,7 @@ flowchart TB
 - **Docker Compose (권장)**: Docker Engine 20.10+ 및 Docker Compose v2
 - **소스 실행 / 개발**:
   - Go `1.24+`, Node.js `22+`, PostgreSQL `16+` (컨트롤 플레인은 PostgreSQL 필수)
-  - 선택: Chromium (SPA 렌더링 수집용), Python 3 + `flask`/`flask-cors`/`requests` (로컬 Flask 모드), Docker Daemon (로컬 Docker 모드)
+  - 선택: Chromium (SPA 렌더링 수집용), Docker Daemon (로컬 Docker 모드)
 
 ### 방법 1: Docker Compose 원클릭 실행 (권장)
 
@@ -244,7 +246,7 @@ cd frontend && npm run dev
 ### 방법 3: 크로스 플랫폼 빌드 및 SSH 배포
 
 ```bash
-# 프론트엔드 + 전 플랫폼(Linux/macOS/Windows) 제어면 & Agent 바이너리 빌드 (release/)
+# 프론트엔드 + 전 플랫폼(Linux/macOS/Windows) 제어면, Agent 및 Linux Docker 런타임(amd64/arm64) 바이너리 빌드 (release/)
 ./scripts/build-all.sh
 
 # SSH 원클릭 배포 (바이너리 + systemd 모드)
@@ -261,13 +263,13 @@ INSTALL_DOCKER=1 ./scripts/deploy.sh docker <호스트IP> root 22
 1. **시스템 기본 설정**: **시스템 → AI 설정**에서 LLM 엔드포인트를 등록/테스트하고, 필요 시 **검색 설정**과 **메일 추적**(외부 접근 가능한 `public_base_url` 및 리다이렉트 허용 호스트)을 구성합니다.
 2. **발송 및 알림 채널 구성**: **SMTP 서비스**와 **알림 봇**을 등록하고 연결을 테스트합니다.
 3. **랜딩 페이지 준비**: **워크벤치 → 페이지 빌더**에서 대상 URL을 미러링하거나 로컬 HTML을 업로드해 AI 재작성 후 저장합니다.
-4. **프로젝트 생성 및 실행**: **프로젝트**에서 실행 모드(로컬 Docker / 로컬 Flask / 원격 Agent)를 선택하고 알림 봇이나 QR 릴레이를 연결합니다.
+4. **프로젝트 생성 및 실행**: **프로젝트**에서 실행 모드(내장 런타임 / 로컬 Docker / 원격 Agent)를 선택하고 알림 봇이나 QR 릴레이를 연결합니다.
 5. **훈련 수행 및 분석**: 메일 캠페인이나 QR 릴레이를 시작(`/chat`에서 자연어로 일괄 실행 가능)하고 프로젝트 상세, 대시보드, 감사 로그에서 결과를 검토합니다.
 
 ### 운영 배포 주의 사항 및 리버스 프록시
 
 - **비대화형 환경(Docker / systemd)에서는 기본 시크릿 필수 변경**: `security.*`가 비어 있거나 예제 값이면 확인 프롬프트가 출력되며, TTY가 없는 환경에서는 보안상 즉시 종료됩니다.
-- **로컬 Docker 모드는 `python:3.9-slim` 베이스 이미지 필요**: 폐쇄망 환경에서는 사전에 `docker pull python:3.9-slim`을 실행해 두세요.
+- **로컬 Docker 모드는 공유 런타임 이미지 사용**: 모든 Docker 프로젝트가 경량 `spearhook-runtime:latest` Go 이미지를 공유합니다(프로젝트별 빌드 불필요, Python/Flask/PyPI 의존성 없음). 첫 Docker 프로젝트 시작 시 제어면이 대상 Docker 데몬 아키텍처(`amd64`/`arm64`)를 감지하고 Linux ELF `spearhook-runtime` 바이너리를 검증해 `FROM scratch`로 오프라인 빌드합니다(Release 아카이브, `build-all.sh`, `deploy.sh`, Docker 이미지에 포함). 교차 아키텍처이거나 바이너리가 없으면 제어면에 내장된 Go 소스(`golang:1.24-alpine`)로 자동 폴백하며, `SPEARHOOK_RUNTIME_BINARY`로 직접 지정할 수도 있습니다.
 - **리버스 프록시에서 SSE 버퍼링 비활성화**: AI 채팅, 페이지 수집, QR 상태 모니터링은 SSE를 사용합니다. Nginx 설정 예시:
   ```nginx
   location / {
@@ -297,7 +299,7 @@ AI 프로필, 검색 엔진, 메일 추적 설정은 최초 부팅 이후 웹 �
 | `database.path` | 로그, 아티팩트, 초기 비밀번호 저장 기준 경로 | `SPEARHOOK_DB_PATH` |
 | `security.encryption_key` | AES-GCM 마스터 암호화 키 (**초기화 후 변경 금지**) | — |
 | `security.jwt_secret` | JWT 서명 키 | — |
-| `security.container_secret` | 생성된 Flask 런타임의 콜백 토큰 발급용 공유 시크릿 | — |
+| `security.container_secret` | 공유 Docker 런타임(`spearhook-runtime`)의 콜백 토큰 발급용 공유 시크릿 | — |
 | `security.agent_registration_token` | 원격 Agent 최초 등록 토큰 (미설정 시 `container_secret` 사용) | — |
 | `security.platform_basic_auth_enabled` | 외곽 HTTP Basic Auth 활성화 (기본 `true`) | — |
 | `chat.*` | 선택: `max_tool_rounds`(`8`), `rate_min_interval_ms`(`800`), `daily_limit`(`200`), `max_history_messages`(`40`) | — |

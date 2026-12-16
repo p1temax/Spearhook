@@ -38,11 +38,11 @@ func init() {
 		schema(map[string]any{
 			"name":             map[string]any{"type": "string", "description": "Project name (English letters, numbers, hyphens)"},
 			"phishing_page_id": map[string]any{"type": "integer", "description": "Page library id returned by clone_page"},
-			"agent_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Agent database IDs to bind; omit to pick first online Agent"},
+			"agent_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Agent database IDs to bind (docker mode only); omitted for built-in local projects"},
 			"qr_relay_id":      map[string]any{"type": "integer", "description": "Optional QR relay id; resolves {{QR_RELAY_IMG}} / {{QR_RELAY_URL}} at build/start"},
 			"description":      map[string]any{"type": "string"},
 			"frontend_route":   map[string]any{"type": "string", "description": "Default /"},
-			"run_mode":         map[string]any{"type": "string", "enum": []string{"docker", "local"}, "description": "Default docker"},
+			"run_mode":         map[string]any{"type": "string", "enum": []string{"docker", "local"}, "description": "Default local (built-in Go runtime)"},
 			"port":             map[string]any{"type": "integer", "description": "Optional public service port (1-65535, default 8080)"},
 		}, []string{"name", "phishing_page_id"}),
 		"",
@@ -50,12 +50,12 @@ func init() {
 	))
 	Register(newTool(
 		"project_action",
-		"Control a project's runtime. target=local runs on the control-plane host: a Docker container for docker-mode projects (image must be built) or local Flask for local-mode projects; no Agent is needed. target=agent queues remote Agent deployments. If target is omitted, local is chosen when the project has no active deployments and no online Agents.",
+		"Control a project's runtime. target=local runs on the control-plane host: a Docker container for docker-mode projects (image must be built) or the built-in Go runtime for local-mode projects; no Agent is needed. target=agent queues remote Agent deployments. If target is omitted, local is chosen when the project has no active deployments and no online Agents.",
 		RiskWrite,
 		schema(map[string]any{
 			"project_id": map[string]any{"type": "integer", "description": "Project ID"},
 			"action":     map[string]any{"type": "string", "enum": []string{"deploy", "redeploy", "start", "restart", "stop"}},
-			"target":     map[string]any{"type": "string", "enum": []string{"local", "agent"}, "description": "local = this host (Docker/local Flask); agent = remote Agent deployment"},
+			"target":     map[string]any{"type": "string", "enum": []string{"local", "agent"}, "description": "local = this host (Docker/built-in runtime); agent = remote Agent deployment"},
 		}, []string{"project_id", "action"}),
 		"",
 		toolProjectAction,
@@ -84,7 +84,7 @@ func init() {
 	))
 	Register(newTool(
 		"build_project",
-		"Build the Docker image for a docker-mode project. Local Flask projects do not need this. Poll get_project or get_project_logs for build status.",
+		"Prepare the shared Go runtime (spearhook-runtime) for a docker-mode project. Local (built-in runtime) projects do not need this. Poll get_project or get_project_logs for status.",
 		RiskWrite,
 		schema(map[string]any{
 			"project_id": map[string]any{"type": "integer", "description": "Project ID"},
@@ -234,8 +234,17 @@ func toolCreateProject(ec ExecContext, args map[string]any) Result {
 		qrRelayID = &id
 	}
 
+	explicitRunMode := strings.TrimSpace(runModeStr) != ""
 	agentIDs := jsonUintSlice(args["agent_ids"])
-	if len(agentIDs) == 0 {
+	if !explicitRunMode && len(agentIDs) > 0 {
+		runMode = models.ProjectRunModeDocker
+	}
+	if runMode == models.ProjectRunModeLocal {
+		if len(agentIDs) > 0 {
+			return Result{OK: false, Error: "local projects cannot bind Agents; set run_mode=\"docker\" to deploy to Agents"}
+		}
+		agentIDs = nil
+	} else if len(agentIDs) == 0 {
 		var agents []models.Agent
 		_ = db.Order("last_seen_at DESC, id DESC").Find(&agents).Error
 		now := time.Now()
@@ -391,14 +400,26 @@ func localDockerAction(project *models.Project, action string) Result {
 	}
 }
 
-// localProjectAction controls a local Flask project; no Agent is involved.
+// localProjectAction controls a local (built-in Go runtime) project; no Agent is involved.
 func localProjectAction(project *models.Project, action string) Result {
 	link := Link{Label: "打开项目", Href: fmt.Sprintf("/projects/%d", project.ID)}
 	switch action {
 	case "deploy", "redeploy", "start", "restart":
 		if action == "restart" || action == "redeploy" {
-			if pid, ok := platform.ParseLocalContainerPID(project.ContainerID); ok {
-				_ = platform.StopLocalProject(project, pid)
+			if err := platform.RestartLocalProject(project); err != nil {
+				return Result{OK: false, Error: err.Error(), Links: []Link{link}}
+			}
+			return Result{
+				OK:      true,
+				Summary: fmt.Sprintf("restarted local project #%d", project.ID),
+				Result: map[string]any{
+					"project_id":   project.ID,
+					"run_mode":     "local",
+					"runtime":      "native",
+					"container_id": project.ContainerID,
+					"url":          platform.ProjectServiceURL(platform.ResolvePublicBaseURL("", ""), *project),
+				},
+				Links: []Link{link},
 			}
 		}
 		result, err := platform.StartLocalProject(project, platform.ResolvePublicBaseURL("", ""))
@@ -415,32 +436,29 @@ func localProjectAction(project *models.Project, action string) Result {
 			Result: map[string]any{
 				"project_id":      project.ID,
 				"run_mode":        "local",
-				"pid":             result.PID,
+				"runtime":         "native",
+				"container_id":    project.ContainerID,
 				"url":             result.URL,
 				"already_running": result.AlreadyRunning,
 			},
 			Links: []Link{link},
 		}
 	case "stop":
-		pid, ok := platform.ParseLocalContainerPID(project.ContainerID)
-		if !ok {
-			if project.ContainerStatus != models.ContainerStatusRunning {
-				return Result{
-					OK:      true,
-					Summary: fmt.Sprintf("local project #%d is already stopped", project.ID),
-					Result:  map[string]any{"project_id": project.ID, "run_mode": "local", "already_stopped": true},
-					Links:   []Link{link},
-				}
+		if !platform.IsNativeProjectRunning(project.ID) && project.ContainerStatus != models.ContainerStatusRunning {
+			return Result{
+				OK:      true,
+				Summary: fmt.Sprintf("local project #%d is already stopped", project.ID),
+				Result:  map[string]any{"project_id": project.ID, "run_mode": "local", "runtime": "native", "already_stopped": true},
+				Links:   []Link{link},
 			}
-			return Result{OK: false, Error: "project is not running as a local Flask process", Links: []Link{link}}
 		}
-		if err := platform.StopLocalProject(project, pid); err != nil {
+		if err := platform.StopLocalProject(project); err != nil {
 			return Result{OK: false, Error: err.Error(), Links: []Link{link}}
 		}
 		return Result{
 			OK:      true,
 			Summary: fmt.Sprintf("stopped local project #%d", project.ID),
-			Result:  map[string]any{"project_id": project.ID, "run_mode": "local", "pid": pid},
+			Result:  map[string]any{"project_id": project.ID, "run_mode": "local", "runtime": "native"},
 			Links:   []Link{link},
 		}
 	default:

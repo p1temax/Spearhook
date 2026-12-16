@@ -236,7 +236,7 @@ func TestExportCredentialsEphemeral(t *testing.T) {
 func TestProjectActionAutoBindsOnlineAgent(t *testing.T) {
 	db := newTestDB(t)
 	user := mustCreate(t, db, &models.User{Username: "deployer", Password: "x", Role: models.UserRoleOperator})
-	project := mustCreate(t, db, &models.Project{Name: "auto-bind", CreatedBy: user.ID})
+	project := mustCreate(t, db, &models.Project{Name: "auto-bind", RunMode: models.ProjectRunModeDocker, CreatedBy: user.ID})
 	now := time.Now()
 	mustCreate(t, db, &models.Agent{AgentID: "a1", Name: "A1", TokenHash: "hash", LastSeenAt: &now})
 
@@ -266,7 +266,7 @@ func TestProjectActionAutoBindsOnlineAgent(t *testing.T) {
 func TestProjectActionNoOnlineAgent(t *testing.T) {
 	db := newTestDB(t)
 	user := mustCreate(t, db, &models.User{Username: "noagent", Password: "x", Role: models.UserRoleOperator})
-	project := mustCreate(t, db, &models.Project{Name: "no-agent", CreatedBy: user.ID})
+	project := mustCreate(t, db, &models.Project{Name: "no-agent", RunMode: models.ProjectRunModeDocker, CreatedBy: user.ID})
 
 	res := Execute(operatorExec(*user), "project_action", `{"project_id": `+itoa(project.ID)+`, "action":"deploy", "target":"agent"}`)
 	if res.OK {
@@ -280,7 +280,7 @@ func TestProjectActionNoOnlineAgent(t *testing.T) {
 func TestProjectActionDefaultsToLocalWithoutAgents(t *testing.T) {
 	db := newTestDB(t)
 	user := mustCreate(t, db, &models.User{Username: "localdefault", Password: "x", Role: models.UserRoleOperator})
-	project := mustCreate(t, db, &models.Project{Name: "local-default", CreatedBy: user.ID, BuildStatus: models.BuildStatusPending})
+	project := mustCreate(t, db, &models.Project{Name: "local-default", RunMode: models.ProjectRunModeDocker, CreatedBy: user.ID, BuildStatus: models.BuildStatusPending})
 
 	res := Execute(operatorExec(*user), "project_action", `{"project_id": `+itoa(project.ID)+`, "action":"deploy"}`)
 	if res.OK {
@@ -347,7 +347,7 @@ func TestProjectActionLocalStartMissingHTML(t *testing.T) {
 	if res.OK {
 		t.Fatalf("expected failure: %+v", res)
 	}
-	if !strings.Contains(res.Error, "preparation failed") {
+	if !strings.Contains(res.Error, "HTML file not found") {
 		t.Fatalf("error = %q", res.Error)
 	}
 }
@@ -384,7 +384,7 @@ func TestUpdateProjectSwitchesToDocker(t *testing.T) {
 func TestUpdateProjectBindsAgents(t *testing.T) {
 	db := newTestDB(t)
 	user := mustCreate(t, db, &models.User{Username: "binder", Password: "x", Role: models.UserRoleOperator})
-	project := mustCreate(t, db, &models.Project{Name: "bind-agents", CreatedBy: user.ID})
+	project := mustCreate(t, db, &models.Project{Name: "bind-agents", RunMode: models.ProjectRunModeDocker, CreatedBy: user.ID})
 	agent := mustCreate(t, db, &models.Agent{AgentID: "a1", Name: "A1", TokenHash: "hash"})
 
 	res := Execute(operatorExec(*user), "update_project", `{"project_id": `+itoa(project.ID)+`, "agent_ids":[`+itoa(agent.ID)+`]}`)
@@ -480,6 +480,43 @@ func TestListIPBlacklistScoped(t *testing.T) {
 	ids := resultIDs(t, Execute(operatorExec(*owner), "list_ip_blacklist", "{}"))
 	if !ids[own.ID] || ids[foreign.ID] {
 		t.Fatalf("owner saw entries=%v", ids)
+	}
+}
+
+func TestCreateProjectLocalDoesNotAutoBindAgent(t *testing.T) {
+	db := newTestDB(t)
+	user := mustCreate(t, db, &models.User{Username: "creator", Password: "x", Role: models.UserRoleOperator})
+	page := mustCreate(t, db, &models.PhishingPage{Name: "p1", Html: "<html></html>", CreatedBy: user.ID})
+	now := time.Now()
+	onlineAgent := mustCreate(t, db, &models.Agent{Name: "edge-1", Status: models.AgentStatusOnline, LastSeenAt: &now})
+
+	// Default run_mode is local and must NOT auto-bind an online Agent.
+	res := Execute(operatorExec(*user), "create_project", `{"name":"local-default-proj","phishing_page_id":`+itoa(page.ID)+`}`)
+	if !res.OK {
+		t.Fatalf("create_project local default failed: %+v", res)
+	}
+	resultMap, _ := res.Result.(map[string]any)
+	if resultMap["run_mode"] != models.ProjectRunModeLocal {
+		t.Fatalf("run_mode = %v, want local", resultMap["run_mode"])
+	}
+	if ids, _ := resultMap["agent_ids"].([]uint); len(ids) != 0 {
+		t.Fatalf("local project must not auto-bind agents, got %v", ids)
+	}
+
+	// Explicit run_mode=local with agent_ids must be rejected.
+	res = Execute(operatorExec(*user), "create_project", `{"name":"local-with-agent","phishing_page_id":`+itoa(page.ID)+`,"run_mode":"local","agent_ids":[`+itoa(onlineAgent.ID)+`]}`)
+	if res.OK || !strings.Contains(res.Error, "cannot bind Agents") {
+		t.Fatalf("expected error for local+agent_ids, got %+v", res)
+	}
+
+	// Explicit agent_ids with omitted run_mode switches to docker and binds the Agent.
+	res = Execute(operatorExec(*user), "create_project", `{"name":"agent-bound-proj","phishing_page_id":`+itoa(page.ID)+`,"agent_ids":[`+itoa(onlineAgent.ID)+`]}`)
+	if !res.OK {
+		t.Fatalf("create_project with agent_ids failed: %+v", res)
+	}
+	resultMap, _ = res.Result.(map[string]any)
+	if resultMap["run_mode"] != models.ProjectRunModeDocker {
+		t.Fatalf("run_mode = %v, want docker", resultMap["run_mode"])
 	}
 }
 

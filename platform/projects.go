@@ -83,10 +83,10 @@ func NormalizedProjectRunMode(value models.ProjectRunMode) models.ProjectRunMode
 // ParseProjectRunMode validates a run-mode string.
 func ParseProjectRunMode(value string) (models.ProjectRunMode, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", string(models.ProjectRunModeDocker):
-		return models.ProjectRunModeDocker, nil
-	case string(models.ProjectRunModeLocal):
+	case "", string(models.ProjectRunModeLocal):
 		return models.ProjectRunModeLocal, nil
+	case string(models.ProjectRunModeDocker):
+		return models.ProjectRunModeDocker, nil
 	default:
 		return "", fmt.Errorf("invalid run mode: %s", value)
 	}

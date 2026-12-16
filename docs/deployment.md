@@ -19,7 +19,7 @@
 
 - Go 1.24+（binary 模式构建）；
 - Node 20+ / npm（binary 模式构建前端，已有 `frontend/dist` 可跳过）；
-- Docker 20+（docker 模式构建镜像）；
+- Docker 20+（docker 模式运行项目容器；首次启动按需构建共享 `spearhook-runtime:latest` 镜像）；
 - SSH 客户端、`openssl`。
 
 目标服务器：
@@ -30,7 +30,7 @@
 - root 或可免密 sudo 的用户（脚本默认 root）；
 - `openssl`（生成密钥）、`curl`；
 - binary 模式如需 SPA/QR 克隆：`chromium`（脚本默认安装）；
-- docker 模式：本机 Docker（构建镜像）+ 目标机 Docker（运行）。
+- docker 模式：本机 Docker（运行项目容器，共享轻量 `spearhook-runtime` 镜像）+ 目标机 Docker（运行）。
 
 ## 3. 一键部署
 
@@ -45,10 +45,10 @@ SSH_PASSWORD='***' ./scripts/deploy.sh binary 203.0.113.10 root 22
 
 脚本会：
 
-1. 必要时构建前端与 `linux/amd64|arm64` 二进制；
+1. 必要时构建前端与目标架构（`linux/amd64|arm64`）的 `spearhook`、`spearhook-runtime` 二进制；
 2. 上传到 `/opt/spearhook`；
 3. 首次部署生成 `config.yaml`（随机密钥）；
-4. 安装 `chromium`（`INSTALL_CHROMIUM=0` 可跳过）与 Python/Flask 本地运行时（`INSTALL_PYTHON=0` 可跳过）；
+4. 安装 `chromium`（`INSTALL_CHROMIUM=0` 可跳过）；内置 Go 运行时已随单一二进制分发，无需安装 Python/Flask；
 5. 安装并启动 `spearhook.service`；
 6. 尝试放行防火墙端口；
 7. 打印初始管理员密码。
@@ -82,13 +82,13 @@ SSH_PASSWORD='***' INSTALL_DOCKER=1 \
 
 脚本会：
 
-1. 本地构建 `linux/amd64|arm64` 镜像（内置 Chromium、Python/Flask）；
+1. 本地构建 `linux/amd64|arm64` 镜像（内置 Chromium，无需 Python/Flask）；
 2. `docker save | ssh docker load` 传到目标机；
 3. 生成 `/opt/spearhook/config.yaml` 与 `data/`；
 4. `docker run -d --network host`，挂载配置、数据、Docker socket；
 5. 打印管理员密码。
 
-> Docker 模式使用 `--network host` 让本地 Flask 项目直接绑定宿主机端口；同时挂载 `/var/run/docker.sock` 并设置 `DOCKER_HOST=unix:///var/run/docker.sock`，让项目容器在宿主机 Docker 上运行。目标机需为 Linux。
+> 容器部署使用 `--network host` 让内置 Go 运行时项目与 Docker 模式项目直接绑定宿主机端口；同时挂载 `/var/run/docker.sock` 并设置 `DOCKER_HOST=unix:///var/run/docker.sock`，让项目容器在宿主机 Docker 上运行。目标机需为 Linux。
 
 镜像标签与容器名：
 
@@ -112,7 +112,7 @@ docker compose up -d --build
 - 配置：`./config.yaml:/app/config.yaml:ro`
 - 网络：`network_mode: host`，应用端口以 `config.yaml` 的 `server.port` 为准；不通过 compose 映射端口
 - 环境：`SPEARHOOK_DB_DSN`、`CHROME_PATH=/usr/bin/chromium`、`DOCKER_HOST=unix:///var/run/docker.sock`
-- 运行时：镜像已包含 Chromium、Python/Flask，可运行 SPA 克隆、本地 Flask 项目
+- 运行时：镜像已包含 Chromium，内置 Go `net/http` 运行时无需额外依赖即可托管本地项目；Docker 模式仍需宿主机 Docker Daemon，并共享单一轻量 `spearhook-runtime:latest` 镜像（无 Python/Flask/PyPI、免逐项目构建）。首次启动 Docker 项目时会自动识别目标 Docker Daemon 架构（`amd64`/`arm64`）并校验同目录的 Linux ELF `spearhook-runtime`（Docker 镜像、GitHub Release 压缩包、`build-all.sh` 与 `deploy.sh binary` 均已自带，离线可直接 `FROM scratch` 构建且零外网拉取；若已有镜像架构不匹配会自动重建）；跨架构远程 Docker Daemon 或无预编译二进制时自动回退至内嵌源码（`golang:1.24-alpine`），也可通过 `SPEARHOOK_RUNTIME_BINARY` 指定对应架构的 Linux ELF，或通过 `SPEARHOOK_CONTAINER_BACKEND_BASE_URL` 覆盖容器回调控制面的地址
 - 宿主机 Docker socket 让项目容器在宿主机上运行；容器内不再需要 Docker CLI
 - Docker socket：挂载 `/var/run/docker.sock` 后，容器可创建宿主机上的项目容器（等同 root 权限，生产需评估）
 - 不需要在宿主机额外安装 Chromium；宿主机需有 Docker daemon
@@ -269,7 +269,7 @@ Binary 部署时 Debian Chromium 额外占用：
 /usr/lib/chromium  约 332 MB
 ```
 
-主程序约 **49 MB**（50,864,312 bytes，`-s -w` 静态构建）。Docker 镜像（Alpine + Chromium + Python/Flask）实测约 **748 MB**。
+主程序约 **49 MB**（`-s -w` 静态构建）。Docker 镜像基于 Alpine + Chromium 构建（内置 Go 运行时零 Python/Flask 依赖）。
 
 ## 7. 验证
 
@@ -335,14 +335,18 @@ DB_DSN="$DATABASE_URL" SSH_PASSWORD='***' ./scripts/deploy.sh docker 203.0.113.1
 ```text
 /opt/spearhook/
 ├── releases/
-│   ├── 2026-11-23-1/spearhook
-│   └── 2026-11-22-1/spearhook
+│   ├── 2026-11-23-1/
+│   │   ├── spearhook
+│   │   └── spearhook-runtime
+│   └── 2026-11-22-1/
+│       ├── spearhook
+│       └── spearhook-runtime
 ├── current -> releases/2026-11-23-1
 ├── config.yaml
 └── data/
 ```
 
-systemd 的 `ExecStart` 指向 `/opt/spearhook/current/spearhook`。升级时：
+systemd 的 `ExecStart` 指向 `/opt/spearhook/current/spearhook`（如使用本地 Docker 模式，建议将同架构的 `spearhook-runtime` 或 `spearhook-runtime-linux-<arch>` 一并放入对应版本目录，支持离线免拉取镜像）。升级时：
 
 ```bash
 # 1. 备份
@@ -350,7 +354,7 @@ pg_dump "$DATABASE_URL" > data/postgres-backup-$(date +%F-%H%M%S).sql
 cp config.yaml config.yaml.bak-$(date +%F-%H%M%S)
 
 # 2. 上传新版本到 releases/<version>/
-chmod +x releases/<version>/spearhook
+chmod +x releases/<version>/spearhook releases/<version>/spearhook-runtime
 
 # 3. 切换 symlink
 ln -sfn releases/<version> current
@@ -422,7 +426,7 @@ curl -fsS http://127.0.0.1:8000/readyz
 
 - 首次启动会自动创建 `credential_submission_events`、`credential_accounts`、`credential_attempts`，并把旧 `credentials` 回填为事件；启动前务必备份 PostgreSQL（`pg_dump`）。
 - 旧凭据表保留用于兼容；项目记录页改为账号视图，历史数据回填后仍可查看。
-- 机器人新增 `locale` 字段；修改推送语言后，需要重新构建/重启对应项目才会更新已部署的 Webhook 文案。
+- 机器人新增 `locale` 字段：内置 Go 运行时（`run_mode=local`）与 Docker 模式（`run_mode=docker`，容器仅回调控制面统一入库/推送）每次提交都实时查询机器人配置与语言，修改后**即时生效**，无需重启项目或重建镜像。
 - IP 黑名单现在拒绝私网/保留地址和 CIDR 交集；已有的私网条目可以查看/删除，但重新启用会被拒绝。
 - 验证健康检查：
   ```bash
@@ -438,10 +442,11 @@ curl -fsS http://127.0.0.1:8000/readyz
 | 端口被占用 | 改 `PORT`；binary 检查 `ss -ltnp`，docker 检查 `docker ps` |
 | Docker 未安装 | `INSTALL_DOCKER=1`，或手动安装 Docker |
 | 镜像构建失败 | 本机需 Docker；检查网络、`Dockerfile`、`frontend/package-lock.json` |
+| Docker 项目首次启动失败 | 共享 `spearhook-runtime:latest` 会按目标 Docker Daemon 架构（`amd64`/`arm64`）按需构建并校验 Linux ELF：同架构可直接使用 Release 包、Docker 镜像或 `deploy.sh binary` 携带的 `spearhook-runtime` 离线构建；跨架构会回退内嵌源码（需可拉取 `golang:1.24-alpine`），也可通过 `SPEARHOOK_RUNTIME_BINARY` 指定对应目标架构的 Linux ELF（容器内 HTTPS 默认监听非特权端口 `8443`，宿主机仍映射项目配置端口） |
 | SPA/QR 克隆报 Chromium 错误 | 安装 `chromium`，设置 `CHROME_PATH`；binary 默认已安装 |
 | 克隆页面没有二维码 | 页面可能是 canvas/JS 动态渲染；确认已启用无头渲染，或改用直接 QR 图片 URL |
 | AI 助手无响应 | 到 `/ai-settings` 启用 AI Profile |
-| 本地 Flask 项目重启后不在 | 平台重启不会自动恢复子进程；在项目页重新启动 |
+| 内置运行项目重启后未恢复 | 启动时会自动恢复 `run_mode=local` 且上次为 `running` 的项目；若端口冲突会记录日志并将项目置为 `stopped`，检查端口后在项目页重新启动 |
 | 公网打不开 | 检查云安全组、`ufw`/`firewalld`、`public_base_url` |
 
 ## 10. 安全注意

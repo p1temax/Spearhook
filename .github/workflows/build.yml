@@ -65,11 +65,13 @@ jobs:
       - name: Run Go tests
         run: go test ./...
 
-      - name: Build control plane (linux/amd64)
+      - name: Build control plane, agent, and runtime
         run: |
           CGO_ENABLED=0 go build -ldflags="-s -w" -o spearhook-linux-amd64 .
           CGO_ENABLED=0 go build -ldflags="-s -w" -o spearhook-agent-linux-amd64 ./cmd/spearhook-agent
-          ls -lh spearhook-linux-amd64 spearhook-agent-linux-amd64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o spearhook-runtime-linux-amd64 ./cmd/spearhook-runtime
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o spearhook-runtime-linux-arm64 ./cmd/spearhook-runtime
+          ls -lh spearhook-linux-amd64 spearhook-agent-linux-amd64 spearhook-runtime-linux-amd64 spearhook-runtime-linux-arm64
 
   # ---------------------------------------------------------------------------
   # Push to main / tag push / manual dispatch: build every target and publish
@@ -101,30 +103,40 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          skip="false"
           if [[ "$REF_TYPE" == "tag" ]]; then
             tag="$REF_NAME"
           elif [[ -n "${INPUT_VERSION:-}" ]]; then
             tag="$INPUT_VERSION"
           else
             git fetch --tags --force --quiet
-            latest="$(git tag -l 'v*' --sort=-v:refname | head -n1)"
-            if [[ -z "$latest" ]]; then
-              tag="v0.1.0"
+            existing="$(git tag --points-at HEAD -l 'v*' --sort=-v:refname | head -n1)"
+            if [[ -n "$existing" ]]; then
+              skip="true"
+              tag="$existing"
+              echo "HEAD is already tagged with $existing; skipping duplicate auto-bump release."
             else
-              core="${latest#v}"
-              core="${core%%-*}"
-              IFS=. read -r major minor patch <<<"$core"
-              if ! [[ "${major:-}" =~ ^[0-9]+$ && "${minor:-}" =~ ^[0-9]+$ && "${patch:-}" =~ ^[0-9]+$ ]]; then
-                echo "::error::Cannot auto-bump tag '$latest'. Run the workflow manually with an explicit version."
-                exit 1
+              latest="$(git tag -l 'v*' --sort=-v:refname | head -n1)"
+              if [[ -z "$latest" ]]; then
+                tag="v0.1.0"
+              else
+                core="${latest#v}"
+                core="${core%%-*}"
+                IFS=. read -r major minor patch <<<"$core"
+                if ! [[ "${major:-}" =~ ^[0-9]+$ && "${minor:-}" =~ ^[0-9]+$ && "${patch:-}" =~ ^[0-9]+$ ]]; then
+                  echo "::error::Cannot auto-bump tag '$latest'. Run the workflow manually with an explicit version."
+                  exit 1
+                fi
+                tag="v${major}.${minor}.$((patch + 1))"
               fi
-              tag="v${major}.${minor}.$((patch + 1))"
             fi
           fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: $tag"
+          echo "Resolved release tag: $tag (skip=$skip)"
 
       - name: Setup Node.js
+        if: steps.version.outputs.skip != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -132,28 +144,34 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Go
+        if: steps.version.outputs.skip != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Install frontend dependencies
+        if: steps.version.outputs.skip != 'true'
         working-directory: frontend
         run: npm ci
 
       - name: Build frontend (static export for Go embed)
+        if: steps.version.outputs.skip != 'true'
         working-directory: frontend
         run: npm run build
 
       - name: Verify frontend dist
+        if: steps.version.outputs.skip != 'true'
         run: |
           test -f frontend/dist/index.html
           test -d frontend/dist/_next
 
       - name: Run Go tests
+        if: steps.version.outputs.skip != 'true'
         run: go test ./...
 
       - name: Cross-compile platform and agent binaries
+        if: steps.version.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -173,7 +191,7 @@ jobs:
             read -r os arch binary <<<"${entry}"
             echo "==> Building ${binary}"
             GOOS="${os}" GOARCH="${arch}" CGO_ENABLED=0 \
-              go build -ldflags="-s -w" -o "release/${binary}" main.go
+              go build -ldflags="-s -w" -o "release/${binary}" .
 
             agent_binary="${binary/spearhook/spearhook-agent}"
             echo "==> Building ${agent_binary}"
@@ -181,11 +199,19 @@ jobs:
               go build -ldflags="-s -w" -o "release/${agent_binary}" ./cmd/spearhook-agent
           done
 
+          for runtime_arch in amd64 arm64; do
+            runtime_binary="spearhook-runtime-linux-${runtime_arch}"
+            echo "==> Building ${runtime_binary}"
+            GOOS=linux GOARCH="${runtime_arch}" CGO_ENABLED=0 \
+              go build -trimpath -ldflags="-s -w" -o "release/${runtime_binary}" ./cmd/spearhook-runtime
+          done
+
           cp config.yaml.example release/config.yaml.example
           cp agent.yaml.example release/agent.yaml.example
           ls -lh release/
 
       - name: Package release archives
+        if: steps.version.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -193,23 +219,24 @@ jobs:
           rm -rf archives staging
           mkdir -p archives staging
 
-          # One archive per OS/arch with both binaries + example configs
+          # One archive per OS/arch with control plane, agent, matching Linux
+          # Docker runtime binary, and example configs.
           pairs=(
-            "linux-amd64:spearhook-linux-amd64:spearhook-agent-linux-amd64"
-            "linux-arm64:spearhook-linux-arm64:spearhook-agent-linux-arm64"
-            "windows-amd64:spearhook-windows-amd64.exe:spearhook-agent-windows-amd64.exe"
-            "windows-arm64:spearhook-windows-arm64.exe:spearhook-agent-windows-arm64.exe"
-            "macos-amd64:spearhook-macos-amd64:spearhook-agent-macos-amd64"
-            "macos-arm64:spearhook-macos-arm64:spearhook-agent-macos-arm64"
+            "linux-amd64:spearhook-linux-amd64:spearhook-agent-linux-amd64:spearhook-runtime-linux-amd64"
+            "linux-arm64:spearhook-linux-arm64:spearhook-agent-linux-arm64:spearhook-runtime-linux-arm64"
+            "windows-amd64:spearhook-windows-amd64.exe:spearhook-agent-windows-amd64.exe:spearhook-runtime-linux-amd64"
+            "windows-arm64:spearhook-windows-arm64.exe:spearhook-agent-windows-arm64.exe:spearhook-runtime-linux-arm64"
+            "macos-amd64:spearhook-macos-amd64:spearhook-agent-macos-amd64:spearhook-runtime-linux-amd64"
+            "macos-arm64:spearhook-macos-arm64:spearhook-agent-macos-arm64:spearhook-runtime-linux-arm64"
           )
 
           for pair in "${pairs[@]}"; do
-            IFS=':' read -r name platform agent <<<"${pair}"
+            IFS=':' read -r name platform agent runtime_bin <<<"${pair}"
             # Stage under a subdirectory so the top-level folder in the archive
             # is spearhook-<name> without colliding with the binary of the same name.
             staging="staging/spearhook-${name}"
             mkdir -p "${staging}"
-            cp "${platform}" "${agent}" config.yaml.example agent.yaml.example "${staging}/"
+            cp "${platform}" "${agent}" "${runtime_bin}" config.yaml.example agent.yaml.example "${staging}/"
             if [[ "${name}" == windows-* ]]; then
               (cd staging && zip -qr "../archives/spearhook-${name}.zip" "spearhook-${name}")
             else
@@ -221,6 +248,7 @@ jobs:
           ls -lh archives/
 
       - name: Upload build artifacts
+        if: steps.version.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: spearhook-binaries
@@ -234,6 +262,7 @@ jobs:
           retention-days: 30
 
       - name: Create GitHub Release
+        if: steps.version.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
